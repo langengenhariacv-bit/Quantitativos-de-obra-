@@ -1090,16 +1090,7 @@ function logAudit(d,message){
 function activeFinance(arr=state.finance){return (arr||[]).filter(x=>!x.canceled)}
 function financeGroupKey(x){return x.projectId?'p:'+x.projectId:(x.clientId?'c:'+x.clientId:'x:'+x.id)}
 function receivableSchedule(filterFn=null){
-  const arr=activeFinance().filter(x=>!filterFn||filterFn(x));
-  const groups={};
-  for(const x of arr){const k=financeGroupKey(x);(groups[k]||(groups[k]=[])).push(x)}
-  const out=[];
-  for(const rows of Object.values(groups)){
-    const rec=rows.filter(x=>x.type==='A receber').slice().sort((a,b)=>(a.date||'9999-99-99').localeCompare(b.date||'9999-99-99'));
-    let paid=rows.filter(x=>x.type==='Recebimento').reduce((a,x)=>a+Number(x.value||0),0);
-    for(const r of rec){const amount=Number(r.value||0),used=Math.min(amount,paid);paid-=used;out.push({...r,remaining:Math.max(0,amount-used)})}
-  }
-  return out;
+  return financeAllocation(financeActiveRows()).filter(x=>!filterFn||filterFn(x));
 }
 function clientBalance(clientId){return receivableSchedule(x=>x.clientId===clientId).reduce((a,x)=>a+x.remaining,0)}
 function projectFinanceSummary(projectId){
@@ -1237,19 +1228,68 @@ function financeReceivedMonth(x){
   const d=x.date||'';
   return /^\d{4}-\d{2}/.test(d)?d.slice(0,7):'';
 }
-function financePendingRows(){
-  const rows=financeActiveRows();
-  const receivables=rows.filter(x=>x.type==='A receber').slice().sort((a,b)=>(xSort(a)).localeCompare(xSort(b)));
-  const paidByKey={};
-  const key=x=>x.projectId?'p:'+x.projectId:(x.clientId?'c:'+x.clientId:'');
-  rows.filter(x=>x.type==='Recebimento'&&!x.legacyAggregate).forEach(x=>{
-    const k=key(x);if(k)paidByKey[k]=(paidByKey[k]||0)+Number(x.value||0);
-  });
-  return receivables.map(x=>{
-    const k=key(x),available=k?(paidByKey[k]||0):0,amount=Number(x.value||0),used=Math.min(amount,available);
-    if(k)paidByKey[k]=Math.max(0,available-used);
-    return {...x,remaining:Math.max(0,amount-used)};
-  }).filter(x=>x.remaining>0.005);
+function financeAllocation(rows){
+  const groups=new Map(),byId=new Map(rows.filter(x=>x.type==='A receber').map(x=>[x.id,x]));
+  for(const x of rows){
+    const key=financeGroupKey((x.type==='Recebimento'&&byId.get(x.parentReceivableId))||x);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(x);
+  }
+  const pending=[],cents=x=>Math.max(0,Math.round(Number(x.value||0)*100));
+  for(const entries of groups.values()){
+    const dues=entries.filter(x=>x.type==='A receber').sort((a,b)=>xSort(a).localeCompare(xSort(b)));
+    const payments=entries.filter(x=>x.type==='Recebimento'&&!x.legacyAggregate);
+    const linked=new Map();
+    let pool=payments.reduce((sum,x)=>sum+cents(x),0);
+    for(const x of payments)if(x.parentReceivableId)linked.set(x.parentReceivableId,(linked.get(x.parentReceivableId)||0)+cents(x));
+    const reserved=dues.map(x=>Math.min(cents(x),linked.get(x.id)||0));
+    pool-=reserved.reduce((sum,x)=>sum+x,0);
+    dues.forEach((x,i)=>{
+      const balance=cents(x)-reserved[i],used=Math.min(balance,pool);
+      pool-=used;
+      pending.push({...x,remaining:(balance-used)/100});
+    });
+  }
+  return pending;
+}
+function financePendingRows(rows=financeActiveRows()){
+  return financeAllocation(rows).filter(x=>x.remaining>0);
+}
+function financeForecastMonth(x){
+  return x.projectionMonth||financeDueKey(x).slice(0,7);
+}
+let forecastYear='',forecastMonth='';
+const openForecastMonths=new Set();
+function forecastDetails(x){
+  const entries=x.rows.map(r=>'<div class="finance-entry" style="flex-wrap:wrap;gap:10px"><div><b>'+esc(r.clientId?clientName(r.clientId):'Sem cliente')+'</b><div>'+esc(financeServiceName(r))+'</div><div class="meta">'+esc(r.description||'')+(financeDueKey(r)?' · '+esc(fmtDate(financeDueKey(r))):'')+'</div></div><div style="text-align:right"><b>'+brl(r.remaining)+'</b><div><button class="btn soft sm" data-forecast-edit="'+esc(r.id)+'">Alterar previsão</button> <button class="btn primary sm" data-forecast-pay="'+esc(r.id)+'">Confirmar recebimento</button></div></div></div>').join('');
+  return '<details class="finance-acc" data-forecast-month="'+esc(x.month)+'"'+(openForecastMonths.has(x.month)?' open':'')+'><summary class="finance-client"><span><i class="finance-arrow" aria-hidden="true">▸</i>'+esc(financeMonthLabel(x.month))+'<small class="meta" style="display:block">'+x.count+' lançamento(s)</small></span><b>'+brl(x.value)+'</b></summary><div class="finance-services">'+entries+'</div></details>';
+}
+function forecastAction(id,pay){
+  const item=financePendingRows().find(x=>x.id===id);
+  if(!item)return;
+  const label=pay?'Data do recebimento':'Nova data prevista';
+  modal(pay?'Confirmar recebimento':'Alterar previsão','<form id="forecastForm"><p>'+esc(financeServiceName(item))+' · '+brl(item.remaining)+'</p><div class="field"><label for="forecastDate">'+label+'</label><input id="forecastDate" type="date" '+(pay?'required max="'+today()+'"':'')+' value="'+esc(pay?today():financeDueKey(item))+'"></div>'+(pay?'<div class="field"><label for="forecastValue">Valor recebido (R$)</label><input id="forecastValue" required type="number" min="0.01" step="0.01" max="'+item.remaining+'" value="'+item.remaining.toFixed(2)+'"></div>':'<p class="meta">Deixe em branco para retirar a data prevista.</p>')+'<div class="modal-foot"><button class="btn soft" id="cancelForecast" type="button">Cancelar</button><button class="btn primary">'+(pay?'Confirmar recebimento':'Salvar previsão')+'</button></div></form>');
+  $('#cancelForecast').onclick=closeModal;
+  $('#forecastForm').onsubmit=e=>{
+    e.preventDefault();
+    const date=$('#forecastDate').value,value=Number($('#forecastValue')?.value),paymentId=uid(),createdAt=new Date().toISOString();
+    closeModal();
+    mutate(d=>{
+      if(pay&&d.finance.some(x=>x.id===paymentId))return;
+      const rows=d.finance.filter(x=>!x.canceled&&!x.voided);
+      const current=financePendingRows(rows).find(x=>x.id===id);
+      if(!current)throw Error('Este lançamento já foi quitado ou removido. Atualize a tela.');
+      if(pay){
+        if(!date||date>today()||!Number.isFinite(value)||value<=0||value>current.remaining)throw Error('Confira a data e o saldo disponível para este recebimento.');
+        d.finance.push({id:paymentId,createdAt,type:'Recebimento',date,value,clientId:current.clientId||'',projectId:current.projectId||'',description:current.description||financeServiceName(current),parentReceivableId:id});
+        logAudit(d,'Recebimento confirmado: '+(current.description||'')+' · '+brl(value));
+      }else{
+        if(financeForecastMonth(current)!==financeForecastMonth(item)||financeDueKey(current)!==financeDueKey(item))throw Error('A previsão foi alterada. Atualize e tente novamente.');
+        Object.assign(d.finance.find(x=>x.id===id),{date,dueDate:date,projectionMonth:'',legacyOverdue:false});
+        logAudit(d,'Previsão alterada: '+(current.description||'')+' · '+(date?fmtDate(date):'sem data'));
+      }
+    });
+  };
 }
 function xSort(x){return x.dueDate||x.date||x.createdAt||'9999-99-99'}
 function financeRecoveredMetrics(){
@@ -1286,9 +1326,9 @@ function financeClientDetails(x){
 function financeProjectionRows(pending){
   const map={};
   pending.forEach(x=>{
-    const key=x.projectionMonth||((x.dueDate||x.date||'').slice(0,7))||'';
-    if(!map[key])map[key]={value:0,count:0};
-    map[key].value+=x.remaining;map[key].count++;
+    const key=financeForecastMonth(x);
+    if(!map[key])map[key]={value:0,count:0,rows:[]};
+    map[key].value+=x.remaining;map[key].count++;map[key].rows.push(x);
   });
   return Object.entries(map).sort((a,b)=>a[0]===''?1:b[0]===''?-1:a[0].localeCompare(b[0])).map(([month,v])=>({month,...v}));
 }
@@ -1356,13 +1396,19 @@ function financeSummaryTab(){
     '<div class="card" style="margin-top:16px"><h3>Planejamento de entradas</h3><div class="meta" style="font-size:19px;line-height:1.55">'+brl(s.undated)+' a receber ainda sem data prevista.</div></div>';
 }
 function financeReceivablesTab(){
-  const s=financeRecoveredMetrics(),proj=financeProjectionRows(s.pending),by=financeByClientRows(s.pending);
+  const s=financeRecoveredMetrics(),all=financeProjectionRows(s.pending),by=financeByClientRows(s.pending);
+  const years=[...new Set([today().slice(0,4),forecastYear,...all.map(x=>x.month.slice(0,4))].filter(Boolean))].sort();
+  const months=Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0'));
+  const select=(id,label,options,value)=>'<div class="field"><label for="'+id+'">'+label+'</label><select id="'+id+'">'+options.map(([v,n])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select></div>';
+  const filters=select('forecastYear','Ano previsto',[['','Todos os anos'],...years.map(y=>[y,y])],forecastYear)+select('forecastMonth','Mês previsto',[['','Todos os meses'],...months.map(m=>[m,new Date(2026,Number(m)-1).toLocaleDateString('pt-BR',{month:'long'})]),['undated','Sem data prevista']],forecastMonth);
+  const proj=all.filter(x=>forecastMonth==='undated'?!x.month:(!forecastYear||x.month.slice(0,4)===forecastYear)&&(!forecastMonth||x.month.slice(5,7)===forecastMonth));
   return '<div class="metrics"><div class="metric"><span>Total a receber</span><strong>'+brl(s.receivable)+'</strong><em>Todos os valores pendentes</em></div>'+
     '<div class="metric"><span>Previsão vencida</span><strong>'+brl(s.overdue)+'</strong><em>Datas anteriores a hoje</em></div>'+
     '<div class="metric"><span>Ainda sem data</span><strong>'+brl(s.undated)+'</strong><em>Incluído no total a receber</em></div>'+
     '<div class="metric"><span>Já recebido</span><strong>'+brl(s.received)+'</strong><em>Fora da projeção futura</em></div></div>'+
     '<div class="card" style="margin-top:16px"><div class="row-between"><h3>Projeção de recebimentos</h3><span class="meta">Somente valores a receber</span></div>'+
-    (proj.map(x=>'<div style="padding:18px 6px;border-top:1px solid #eee"><div class="meta">'+esc(financeMonthLabel(x.month))+'</div><div style="font-size:28px;font-weight:800;margin:7px 0">'+brl(x.value)+'</div><div class="meta">'+x.count+' lançamento(s)</div></div>').join('')||'<div class="meta">Sem previsão cadastrada.</div>')+'</div>'+
+    '<p class="meta">Toque no mês para ver os clientes, serviços e valores previstos.</p><div class="two">'+filters+'</div>'+
+    (proj.map(forecastDetails).join('')||'<div class="meta">Nenhum valor previsto para esta seleção.</div>')+'</div>'+
     '<div class="card" style="margin-top:16px"><h3>Valores a receber por cliente</h3>'+'<div class="meta" style="margin:4px 0 6px">Toque no cliente para ver os valores por serviço.</div>'+by.map(financeClientDetails).join('')+'</div>';
 }
 function financeReceiptsTab(){
@@ -1380,6 +1426,11 @@ function renderFinance(){
   if($('#finMonth'))$('#finMonth').onchange=e=>{financeSelectedMonth=e.target.value;renderFinance()};
   if($('#newReceipt'))$('#newReceipt').onclick=()=>financeModal(null,'','Recebimento');
   if($('#newMonthReceipt'))$('#newMonthReceipt').onclick=()=>financeModal(null,'','Recebimento');
+  if($('#forecastYear'))$('#forecastYear').onchange=e=>{forecastYear=e.target.value;if(forecastMonth==='undated')forecastMonth='';renderFinance()};
+  if($('#forecastMonth'))$('#forecastMonth').onchange=e=>{forecastMonth=e.target.value;if(forecastMonth==='undated')forecastYear='';renderFinance()};
+  document.querySelectorAll('[data-forecast-month]').forEach(el=>el.ontoggle=()=>el.open?openForecastMonths.add(el.dataset.forecastMonth):openForecastMonths.delete(el.dataset.forecastMonth));
+  document.querySelectorAll('[data-forecast-edit]').forEach(b=>b.onclick=()=>forecastAction(b.dataset.forecastEdit,false));
+  document.querySelectorAll('[data-forecast-pay]').forEach(b=>b.onclick=()=>forecastAction(b.dataset.forecastPay,true));
   bindFinanceActions();
 }
 
