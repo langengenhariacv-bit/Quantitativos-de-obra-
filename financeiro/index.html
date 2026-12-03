@@ -229,25 +229,38 @@ function parcelasAReceber(total, quantidade, taxa, primeiroVencimento){
   const inicio=new Date(primeiroVencimento+'T12:00:00Z');
   if(!/^\d{4}-\d{2}-\d{2}$/.test(primeiroVencimento)||isNaN(inicio)||inicio.toISOString().slice(0,10)!==primeiroVencimento)
     throw Error('Informe a data do primeiro vencimento.');
-  return Array.from({length:quantidade},(_,i)=>{
+  const base=Math.floor(centavos/quantidade);
+  const resto=centavos%quantidade;
+  const parcelas=[];
+  let saldo=centavos;
+  while(saldo>0){
+    const i=parcelas.length;
+    if(i>=1200) throw Error('Com esse reajuste o plano ultrapassa 1.200 parcelas.');
+    // Distribui os centavos da divisão entre as parcelas originais.
+    const limite=i<quantidade?base+Number(i<resto):Math.round(centavos/quantidade);
+    const reajuste=i===0?0:Math.round(saldo*taxa/100);
+    if(!Number.isSafeInteger(saldo+reajuste)) throw Error('O saldo corrigido excede o limite de valor.');
+    if(reajuste>=limite) throw Error('A parcela não cobre o reajuste do saldo. Reduza a taxa ou o número inicial de parcelas.');
+    saldo+=reajuste;
+    const valor=Math.min(limite,saldo);
+    saldo-=valor;
     const vencimento=new Date(inicio);
     vencimento.setUTCDate(1);
     vencimento.setUTCMonth(vencimento.getUTCMonth()+i+1,0);
     vencimento.setUTCDate(Math.min(inicio.getUTCDate(),vencimento.getUTCDate()));
-    const base=Math.floor(centavos/quantidade)+(i<centavos%quantidade?1:0);
-    const corrigido=Math.round(base*(1+taxa/100)**i);
-    if(!Number.isSafeInteger(corrigido)||vencimento.getUTCFullYear()>9999) throw Error('O plano excede o limite de valor ou data.');
-    return {date:vencimento.toISOString().slice(0,10),value:corrigido/100,number:i+1,count:quantidade,rate:taxa};
-  });
+    if(vencimento.getUTCFullYear()>9999) throw Error('O plano excede o limite de data.');
+    parcelas.push({date:vencimento.toISOString().slice(0,10),value:valor/100,number:i+1,rate:taxa});
+  }
+  return parcelas.map(p=>({...p,count:parcelas.length}));
 }
 function receivableModal(){
   modal('Novo valor a receber',`<form id="receivableForm">
     <div class="field"><label for="rcDesc">Descrição</label><input id="rcDesc" required></div>
     <div class="two"><div class="field"><label for="rcTotal">Valor total antes do reajuste (R$)</label><input id="rcTotal" type="number" required min="0.01" step="0.01"></div>
-    <div class="field"><label for="rcCount">Número de parcelas</label><input id="rcCount" type="number" required min="1" max="1200" value="1"></div></div>
+    <div class="field"><label for="rcCount">Número inicial de parcelas</label><input id="rcCount" type="number" required min="1" max="1200" value="1"></div></div>
     <div class="two"><div class="field"><label for="rcDate">Primeiro vencimento</label><input id="rcDate" type="date" required value="${today()}"></div>
     <div class="field"><label for="rcRate">Reajuste mensal (%)</label><input id="rcRate" type="number" required min="0" step="any" value="0"></div></div>
-    <p class="advance-note">O reajuste acumula a partir da segunda parcela. Use 0 para parcelas sem reajuste.</p>
+    <p class="advance-note">A partir do segundo vencimento, o reajuste incide sobre o saldo devedor. A parcela mantém o valor base e o prazo se estende até a quitação.</p>
     <p id="rcPreview" aria-live="polite"></p><div class="modal-foot"><button type="button" class="btn soft" id="rcCancel">Cancelar</button><button class="btn primary">Salvar parcelas</button></div></form>`);
   const form=$('#receivableForm');
   const calcular=()=>parcelasAReceber($('#rcTotal').valueAsNumber,$('#rcCount').valueAsNumber,$('#rcRate').valueAsNumber,$('#rcDate').value);
@@ -257,7 +270,7 @@ function receivableModal(){
     if(!$('#rcTotal').value)return;
     try{
       const parcelas=calcular();
-      preview.textContent=`Primeira parcela: ${brl(parcelas[0].value)} · Última: ${brl(parcelas.at(-1).value)} · Total corrigido: ${brl(parcelas.reduce((s,p)=>s+p.value,0))}`;
+      preview.textContent=`${parcelas.length} parcela(s) no total · Parcela base: ${brl(parcelas[0].value)} · Última: ${brl(parcelas.at(-1).value)} · Total corrigido: ${brl(parcelas.reduce((s,p)=>s+p.value,0))}`;
     }catch(err){preview.textContent=err.message}
   };
   $('#rcCancel').onclick=closeModal;
