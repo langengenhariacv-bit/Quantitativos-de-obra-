@@ -255,6 +255,7 @@ function parcelasAReceber(total, quantidade, taxa, primeiroVencimento){
 }
 function receivableModal(){
   modal('Novo valor a receber',`<form id="receivableForm">
+    <div class="field"><label for="rcPerson">Pessoa devedora</label><input id="rcPerson" required maxlength="160"></div>
     <div class="field"><label for="rcDesc">Descrição</label><input id="rcDesc" required></div>
     <div class="two"><div class="field"><label for="rcTotal">Valor total antes do reajuste (R$)</label><input id="rcTotal" type="number" required min="0.01" step="0.01"></div>
     <div class="field"><label for="rcCount">Número inicial de parcelas</label><input id="rcCount" type="number" required min="1" max="1200" value="1"></div></div>
@@ -281,7 +282,9 @@ function receivableModal(){
     let parcelas;
     try{parcelas=calcular()}catch(err){$('#rcPreview').textContent=err.message;return}
     const planId=uid();
-    const rows=parcelas.map(p=>({...p,id:uid(),planId,description}));
+    const debtor=$('#rcPerson').value.trim();
+    if(!debtor){$('#rcPerson').focus();return}
+    const rows=parcelas.map(p=>({...p,id:uid(),planId,description,debtor}));
     closeModal();
     await mutate(d=>{(d.receivables??=[]).push(...rows)});
   };
@@ -436,6 +439,140 @@ function editReceivable(id){
     else draw();
   };
 }
+function debtorKey(person){return person.trim().normalize('NFC').toLocaleLowerCase('pt-BR')}
+function debtPlans(rows,person){
+  const grouped=new Map();
+  for(const row of rows||[]){
+    if(!row.debtor||debtorKey(row.debtor)!==debtorKey(person))continue;
+    if(!grouped.has(row.planId))grouped.set(row.planId,[]);
+    grouped.get(row.planId).push(row);
+  }
+  return Array.from(grouped.values(),g=>g.sort((a,b)=>a.date.localeCompare(b.date))).sort((a,b)=>b.at(-1).date.localeCompare(a.at(-1).date));
+}
+function scheduleDebt(rows,date){
+  const rate=rows[0].rate/100;
+  const steps=rows.map((row,i)=>{
+    if(row.date<=date||row.number===1)return 0;
+    const prior=i?rows[i-1].date:null;
+    if(prior&&prior>date)return Math.max(0,monthIndex(row.date)-monthIndex(prior));
+    return Math.min(i?monthIndex(row.date)-monthIndex(prior):1,Math.max(1,monthIndex(row.date)-monthIndex(date)));
+  });
+  let balance=0;
+  for(let i=rows.length-1;i>=0;i--){
+    balance+=Math.round(rows[i].value*100);
+    for(let m=0;m<steps[i];m++)balance=Math.round(balance/(1+rate));
+  }
+  return {balance,steps,rate};
+}
+function applyDebtPayment(groups,cents,date){
+  const balances=groups.map(g=>scheduleDebt(g,date));
+  const total=balances.reduce((sum,p)=>sum+p.balance,0);
+  if(!Number.isSafeInteger(cents)||cents<1||cents>total)throw Error('Informe um pagamento entre R$ 0,01 e '+brl(total/100)+'.');
+  let remaining=cents;
+  const changes=[];
+  groups.forEach((rows,index)=>{
+    if(!remaining)return;
+    const {balance,rate,steps}=balances[index];
+    const used=Math.min(balance,remaining);
+    remaining-=used;
+    let debt=balance-used;
+    const after=[];
+    for(let i=0;i<rows.length&&debt>0;i++){
+      for(let m=0;m<steps[i];m++)debt+=Math.round(debt*rate);
+      const value=Math.min(debt,Math.round(rows[i].value*100));
+      debt-=value;
+      after.push({...rows[i],value:value/100,balanceAfter:null});
+    }
+    if(debt>0&&after.length)after.at(-1).value+=debt/100;
+    let count=rows[0].count;
+    const dropped=new Set(rows.slice(after.length).map(p=>p.number));
+    while(dropped.has(count))count--;
+    changes.push({planId:rows[0].planId,before:rows,after:after.map(row=>({...row,count}))});
+  });
+  return {changes,total,ending:total-cents};
+}
+function linkDebtor(id){
+  let group;
+  try{group=openPlan(state.receivables,id)}catch(err){alert(err.message);return}
+  modal('Vincular pessoa ao parcelamento',`<form id="linkPerson"><p>${esc(group[0].description)} · ${group.length} parcela(s) em aberto</p>
+    <div class="field"><label for="debtorName">Nome da pessoa devedora</label><input id="debtorName" required maxlength="160"></div>
+    <div class="modal-foot"><button class="btn primary">Vincular pessoa</button></div></form>`);
+  $('#linkPerson').onsubmit=async e=>{
+    e.preventDefault();
+    const debtor=$('#debtorName').value.trim();
+    if(!debtor)return;
+    const planId=group[0].planId||uid();
+    closeModal();
+    await mutate(d=>{
+      const current=openPlan(d.receivables,id);
+      if(JSON.stringify(current)!==JSON.stringify(group))throw Error('O plano mudou. Confira-o novamente.');
+      current.forEach(row=>Object.assign(row,{planId,debtor}));
+    });
+  };
+}
+function paymentModal(person){
+  const date=today(),groups=debtPlans(state.receivables,person);
+  const balance=groups.reduce((s,g)=>s+scheduleDebt(g,date).balance,0);
+  modal('Lançar pagamento',`<form id="debtForm"><p><b>${esc(person)}</b> · Saldo devedor ${brl(balance/100)}</p>
+    <div class="field"><label for="debtAmount">Valor pago hoje (R$)</label><input id="debtAmount" type="number" min="0.01" step="0.01" required></div>
+    <div id="debtPreview" aria-live="polite"></div><div class="modal-foot"><button type="button" id="cancelDebt" class="btn soft">Cancelar</button><button id="saveDebt" class="btn primary" disabled>Registrar pagamento</button></div></form>`);
+  const calc=()=>applyDebtPayment(groups,Math.round($('#debtAmount').valueAsNumber*100),date);
+  $('#cancelDebt').onclick=closeModal;
+  $('#debtAmount').oninput=()=>{
+    try{
+      const {changes,ending}=calc();
+      $('#debtPreview').innerHTML='<p>Saldo após pagamento: <b>'+brl(ending/100)+'</b></p>'+changes.map(c=>{
+        const last=c.after.at(-1);
+        const removed=c.before.slice(c.after.length).map(r=>r.date.split('-').reverse().join('/'));
+        return '<p>'+esc(c.before[0].description)+(removed.length?' · Vencimentos retirados: '+removed.join(', '):'')+' · '+(last?'Última parcela: '+brl(last.value)+' em '+last.date.split('-').reverse().join('/'):'Quitado')+'</p>';
+      }).join('');
+      $('#saveDebt').disabled=!$('#debtAmount').validity.valid;
+    }catch(err){$('#debtPreview').textContent=err.message;$('#saveDebt').disabled=true}
+  };
+  $('#debtForm').onsubmit=async e=>{
+    e.preventDefault();
+    const {changes}=calc(),value=$('#debtAmount').valueAsNumber,id=uid();
+    closeModal();
+    await mutate(d=>{
+      if(JSON.stringify(debtPlans(d.receivables,person))!==JSON.stringify(groups))throw Error('O saldo mudou. Confira o pagamento novamente.');
+      const affected=new Set(changes.map(c=>c.planId));
+      d.receivables=d.receivables.filter(r=>!affected.has(r.planId)).concat(changes.flatMap(c=>c.after));
+      d.cashFlow.push({id,type:'in',category:'Recebimento',description:'Pagamento de '+person,debtor:person,value,date,createdAt:new Date().toISOString(),debtChanges:changes});
+    });
+  };
+}
+async function reversePayment(id){
+  if(!confirm('Estornar este pagamento e restaurar as parcelas anteriores?'))return;
+  await mutate(d=>{
+    const entry=d.cashFlow.find(r=>r.id===id);
+    if(!entry?.debtChanges)throw Error('Pagamento indisponível.');
+    for(const c of entry.debtChanges){
+      const current=d.receivables.filter(r=>r.planId===c.planId).sort((a,b)=>a.date.localeCompare(b.date));
+      if(JSON.stringify(current)!==JSON.stringify(c.after))throw Error('O parcelamento foi alterado depois deste pagamento. Confira os lançamentos posteriores antes de estornar.');
+    }
+    const ids=new Set(entry.debtChanges.map(c=>c.planId));
+    d.receivables=d.receivables.filter(r=>!ids.has(r.planId)).concat(entry.debtChanges.flatMap(c=>c.before));
+    d.cashFlow=d.cashFlow.filter(r=>r.id!==id);
+  });
+}
+function renderDebtors(){
+  const rows=state.receivables||[],people=new Map();
+  for(const row of [...state.cashFlow,...rows])if(row.debtor)people.set(debtorKey(row.debtor),row.debtor);
+  const names=Array.from(people.values()).sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  const unlinked=new Map();
+  for(const row of rows)if(!row.debtor){
+    const key=row.planId||JSON.stringify([row.description,row.count,row.rate,monthIndex(row.date)-row.number]);
+    if(!unlinked.has(key))unlinked.set(key,row);
+  }
+  $('#debtorList').innerHTML=names.map((person,i)=>{
+    const balance=debtPlans(rows,person).reduce((s,g)=>s+scheduleDebt(g,today()).balance,0);
+    return `<div class="section-head"><span>${esc(person)} · <b>${brl(balance/100)}</b></span>${balance?`<button class="btn soft sm" data-pay-person="${i}">Lançar pagamento</button>`:'Quitado'}</div>`;
+  }).join('')+Array.from(unlinked.values(),p=>`<div class="section-head"><span>${esc(p.description)}</span><button class="btn soft sm" data-link-debtor="${esc(p.id)}">Vincular pessoa</button></div>`).join('');
+  $('#debtorList').onclick=e=>{
+    if(e.target.dataset.linkDebtor)linkDebtor(e.target.dataset.linkDebtor);
+    if(e.target.dataset.payPerson!==undefined)paymentModal(names[Number(e.target.dataset.payPerson)]);
+  };
+}
 function renderReceivables(rows){
   $('#receivableTable').innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>Vencimento</th><th>Descrição</th><th>Parcela</th><th>Reajuste mensal</th><th>Valor</th><th></th></tr></thead><tbody>${rows.map(p=>`<tr>
     <td data-label="Vencimento">${esc(p.date.split('-').reverse().join('/'))}</td><td data-label="Descrição">${esc(p.description)}</td>
@@ -451,7 +588,12 @@ function renderReceivables(rows){
     await mutate(d=>{
       const p=d.receivables?.find(row=>row.id===id);
       if(!p)return;
-      if(receive)d.cashFlow.push({id:p.id,type:'in',category:'Recebimento',date:today(),value:p.value,description:`${p.description} (parcela ${p.number}/${p.count})`,createdAt:new Date().toISOString()});
+      let linked={};
+      if(receive&&p.debtor&&p.planId){
+        const before=openPlan(d.receivables,p.id);
+        linked={debtor:p.debtor,debtChanges:[{planId:p.planId,before,after:before.filter(row=>row.id!==p.id)}]};
+      }
+      if(receive)d.cashFlow.push({...linked,id:p.id,type:'in',category:'Recebimento',date:today(),value:p.value,description:`${p.description} (parcela ${p.number}/${p.count})`,createdAt:new Date().toISOString()});
       d.receivables=d.receivables.filter(row=>row.id!==id);
     });
   };
@@ -484,8 +626,10 @@ $('#main').innerHTML=`${navTabs('cash-flow')}
   <button class="btn soft cf-all" id="cfAll">Todo período</button>
 </div>
 <div id="cashFlowTable"></div>
+<div class="section-head"><h3>Saldo devedor por pessoa</h3></div><div id="debtorList"></div>
 <div class="section-head"><h3>Valores a receber</h3></div><div id="receivableTable"></div>`;
 renderReceivables(pending);
+renderDebtors();
 $('#newReceivable').onclick=receivableModal;
 bindTabs();
 $('#newCashFlowBtn').onclick=()=>cashFlowModal();
@@ -502,8 +646,9 @@ const draw=()=>{
   <td data-label="Descrição"><b>${esc(x.description||'—')}</b>${x.method?`<div class="sub">${esc(x.method)}</div>`:''}</td>
   <td data-label="Categoria">${esc(x.category||'—')}</td>
   <td data-label="Valor" class="money ${x.type==='in'?'cash-in':'cash-out'}">${brl(cashFlowSigned(x))}</td>
-  <td data-label="Ações"><div class="actions"><button class="btn soft sm edit-cf" data-id="${x.id}">Editar</button><button class="btn danger sm del-cf" data-id="${x.id}">Excluir</button></div></td>
+  <td data-label="Ações"><div class="actions">${x.debtChanges?`<button class="btn soft sm reverse-debt" data-id="${x.id}">Estornar pagamento</button>`:`<button class="btn soft sm edit-cf" data-id="${x.id}">Editar</button><button class="btn danger sm del-cf" data-id="${x.id}">Excluir</button>`}</div></td>
   </tr>`).join('')}</tbody></table></div>`:`<div class="empty">Nenhuma movimentação encontrada.</div>`;
+  document.querySelectorAll('.reverse-debt').forEach(b=>b.onclick=()=>reversePayment(b.dataset.id));
   document.querySelectorAll('.edit-cf').forEach(b=>b.onclick=()=>cashFlowModal(b.dataset.id));
   document.querySelectorAll('.del-cf').forEach(b=>b.onclick=()=>deleteCashFlow(b.dataset.id));
 };
