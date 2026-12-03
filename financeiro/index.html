@@ -221,22 +221,94 @@ document.querySelectorAll('.edit-with').forEach(b=>b.onclick=()=>withdrawalModal
 document.querySelectorAll('.del-with').forEach(b=>b.onclick=()=>deleteWithdrawal(b.dataset.id));
 }
 function cashFlowSigned(x){const v=Math.abs(Number(x.value||0));return x.type==='in'?v:-v}
+function parcelasAReceber(total, quantidade, taxa, primeiroVencimento){
+  const centavos=Math.round(total*100);
+  if(!Number.isSafeInteger(centavos)||!Number.isInteger(quantidade)||quantidade<1||quantidade>1200||centavos<quantidade)
+    throw Error('Informe de 1 a 1.200 parcelas, com pelo menos R$ 0,01 em cada uma.');
+  if(!Number.isFinite(taxa)||taxa<0) throw Error('Informe um reajuste mensal igual ou superior a zero.');
+  const inicio=new Date(primeiroVencimento+'T12:00:00Z');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(primeiroVencimento)||isNaN(inicio)||inicio.toISOString().slice(0,10)!==primeiroVencimento)
+    throw Error('Informe a data do primeiro vencimento.');
+  return Array.from({length:quantidade},(_,i)=>{
+    const vencimento=new Date(inicio);
+    vencimento.setUTCDate(1);
+    vencimento.setUTCMonth(vencimento.getUTCMonth()+i+1,0);
+    vencimento.setUTCDate(Math.min(inicio.getUTCDate(),vencimento.getUTCDate()));
+    const base=Math.floor(centavos/quantidade)+(i<centavos%quantidade?1:0);
+    const corrigido=Math.round(base*(1+taxa/100)**i);
+    if(!Number.isSafeInteger(corrigido)||vencimento.getUTCFullYear()>9999) throw Error('O plano excede o limite de valor ou data.');
+    return {date:vencimento.toISOString().slice(0,10),value:corrigido/100,number:i+1,count:quantidade,rate:taxa};
+  });
+}
+function receivableModal(){
+  modal('Novo valor a receber',`<form id="receivableForm">
+    <div class="field"><label for="rcDesc">Descrição</label><input id="rcDesc" required></div>
+    <div class="two"><div class="field"><label for="rcTotal">Valor total antes do reajuste (R$)</label><input id="rcTotal" type="number" required min="0.01" step="0.01"></div>
+    <div class="field"><label for="rcCount">Número de parcelas</label><input id="rcCount" type="number" required min="1" max="1200" value="1"></div></div>
+    <div class="two"><div class="field"><label for="rcDate">Primeiro vencimento</label><input id="rcDate" type="date" required value="${today()}"></div>
+    <div class="field"><label for="rcRate">Reajuste mensal (%)</label><input id="rcRate" type="number" required min="0" step="any" value="0"></div></div>
+    <p class="advance-note">O reajuste acumula a partir da segunda parcela. Use 0 para parcelas sem reajuste.</p>
+    <p id="rcPreview" aria-live="polite"></p><div class="modal-foot"><button type="button" class="btn soft" id="rcCancel">Cancelar</button><button class="btn primary">Salvar parcelas</button></div></form>`);
+  const form=$('#receivableForm');
+  const calcular=()=>parcelasAReceber($('#rcTotal').valueAsNumber,$('#rcCount').valueAsNumber,$('#rcRate').valueAsNumber,$('#rcDate').value);
+  form.oninput=()=>{
+    const preview=$('#rcPreview');
+    preview.textContent='';
+    if(!$('#rcTotal').value)return;
+    try{
+      const parcelas=calcular();
+      preview.textContent=`Primeira parcela: ${brl(parcelas[0].value)} · Última: ${brl(parcelas.at(-1).value)} · Total corrigido: ${brl(parcelas.reduce((s,p)=>s+p.value,0))}`;
+    }catch(err){preview.textContent=err.message}
+  };
+  $('#rcCancel').onclick=closeModal;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const description=$('#rcDesc').value.trim();
+    if(!description){$('#rcDesc').focus();return}
+    let parcelas;
+    try{parcelas=calcular()}catch(err){$('#rcPreview').textContent=err.message;return}
+    const rows=parcelas.map(p=>({...p,id:uid(),description}));
+    closeModal();
+    await mutate(d=>{(d.receivables??=[]).push(...rows)});
+  };
+}
+function renderReceivables(rows){
+  $('#receivableTable').innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>Vencimento</th><th>Descrição</th><th>Parcela</th><th>Reajuste mensal</th><th>Valor</th><th></th></tr></thead><tbody>${rows.map(p=>`<tr>
+    <td data-label="Vencimento">${esc(p.date.split('-').reverse().join('/'))}</td><td data-label="Descrição">${esc(p.description)}</td>
+    <td data-label="Parcela">${p.number}/${p.count}</td><td data-label="Reajuste mensal">${Number(p.rate).toLocaleString('pt-BR',{maximumFractionDigits:12})}%</td>
+    <td data-label="Valor" class="money">${brl(p.value)}</td><td data-label="Ações"><div class="actions"><button class="btn soft sm" data-receive="${p.id}">Receber</button><button class="btn danger sm" data-remove-rc="${p.id}">Excluir</button></div></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nenhuma parcela a receber neste período.</div>';
+  $('#receivableTable').onclick=async event=>{
+    const {receive,removeRc}=event.target.dataset;
+    const id=receive||removeRc;
+    if(!id)return;
+    const parcela=rows.find(p=>p.id===id);
+    if(!parcela||!confirm(receive?`Registrar hoje o recebimento de ${brl(parcela.value)}?`:'Excluir esta parcela a receber?'))return;
+    await mutate(d=>{
+      const p=d.receivables?.find(row=>row.id===id);
+      if(!p)return;
+      if(receive)d.cashFlow.push({id:p.id,type:'in',category:'Recebimento',date:today(),value:p.value,description:`${p.description} (parcela ${p.number}/${p.count})`,createdAt:new Date().toISOString()});
+      d.receivables=d.receivables.filter(row=>row.id!==id);
+    });
+  };
+}
 function renderCashFlow(){
 const all=state.cashFlow.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
 const monthBase=cashFlowMonth?all.filter(x=>String(x.date||'').slice(0,7)===cashFlowMonth):all;
 const entradas=monthBase.filter(x=>x.type==='in').reduce((a,x)=>a+Math.abs(Number(x.value||0)),0);
 const saidas=monthBase.filter(x=>x.type!=='in').reduce((a,x)=>a+Math.abs(Number(x.value||0)),0);
 const result=entradas-saidas;
+const pending=(state.receivables||[]).filter(p=>!cashFlowMonth||p.date.slice(0,7)===cashFlowMonth).sort((a,b)=>a.date.localeCompare(b.date));
 const saldo=all.reduce((a,x)=>a+cashFlowSigned(x),0);
 $('#main').innerHTML=`${navTabs('cash-flow')}
 <div class="hero">
   <div><h1>Fluxo de Caixa</h1><p>Entradas e saídas da L2B, com vínculo opcional às obras.</p></div>
-  <div class="hero-actions"><button class="btn primary" id="newCashFlowBtn">+ Lançamento</button></div>
+  <div class="hero-actions"><button class="btn soft" id="newReceivable">+ Valor a receber</button><button class="btn primary" id="newCashFlowBtn">+ Lançamento</button></div>
 </div>
 <div class="metrics">
   <div class="metric"><span>Saldo atual</span><strong class="${saldo<0?'cash-out':'cash-in'}">${brl(saldo)}</strong><em>todo o período</em></div>
   <div class="metric"><span>Entradas</span><strong class="cash-in">${brl(entradas)}</strong><em>${cashFlowMonth?'período selecionado':'todo o período'}</em></div>
   <div class="metric"><span>Saídas</span><strong class="cash-out">${brl(saidas)}</strong><em>${cashFlowMonth?'período selecionado':'todo o período'}</em></div>
+  <div class="metric"><span>A receber</span><strong>${brl(pending.reduce((sum,p)=>sum+p.value,0))}</strong><em>por vencimento no período</em></div>
   <div class="metric"><span>Resultado</span><strong class="${result<0?'cash-out':'cash-in'}">${brl(result)}</strong><em>entradas − saídas</em></div>
 </div>
 <div class="section-head"><div><h3>Movimentações</h3><div class="advance-note">Selecione um mês ou veja todo o histórico.</div></div></div>
@@ -246,7 +318,10 @@ $('#main').innerHTML=`${navTabs('cash-flow')}
   <input id="cfSearch" class="cf-search" placeholder="Buscar descrição, obra ou categoria...">
   <button class="btn soft cf-all" id="cfAll">Todo período</button>
 </div>
-<div id="cashFlowTable"></div>`;
+<div id="cashFlowTable"></div>
+<div class="section-head"><h3>Valores a receber</h3></div><div id="receivableTable"></div>`;
+renderReceivables(pending);
+$('#newReceivable').onclick=receivableModal;
 bindTabs();
 $('#newCashFlowBtn').onclick=()=>cashFlowModal();
 const draw=()=>{
