@@ -338,7 +338,8 @@ function reviseInstallments(group,id,value){
     }
     const payment=Math.min(limit,balance);
     balance-=payment;
-    const month=monthIndex(first.date)+number-first.number;
+    const preceding=result.at(-1);
+    const month=monthIndex(preceding.date)+number-preceding.number;
     const date=new Date(Date.UTC(Math.floor(month/12),month%12+1,0,12));
     date.setUTCDate(Math.min(anchor,date.getUTCDate()));
     if(date.getUTCFullYear()>9999)throw Error('O vencimento excede o limite de data.');
@@ -352,6 +353,49 @@ function reviseInstallments(group,id,value){
   count=Math.max(count,previous);
   return result.map(row=>({...row,count,baseCents:base,anchorDay:anchor}));
 }
+function calendarPlan(group,day,extra){
+  if(!Number.isInteger(day)||day<1||day>28)throw Error('Informe um dia entre 1 e 28.');
+  if(!Number.isInteger(extra)||extra<0||group.length+extra>1200)throw Error('Confira o número de parcelas adicionais.');
+  const first=group[0],last=group.at(-1);
+  if(group.some(p=>p.rate!==0||p.value!==first.value))throw Error('Esta operação exige parcelas iguais e reajuste zero.');
+  const plan=group.map(row=>({...row,date:row.date.slice(0,8)+String(day).padStart(2,'0')}));
+  for(let i=1;i<=extra;i++){
+    const month=monthIndex(last.date)+i;
+    if(Math.floor(month/12)>9999)throw Error('Data fora do limite.');
+    const date=new Date(Date.UTC(Math.floor(month/12),month%12,day,12)).toISOString().slice(0,10);
+    plan.push({...last,id:null,date});
+  }
+  return plan.map((p,i)=>({...p,number:i+1,count:plan.length,anchorDay:day,baseCents:Math.round(p.value*100),balanceAfter:(plan.length-i-1)*Math.round(p.value*100)}));
+}
+function calendarModal(group){
+  const first=group[0];
+  modal('Reorganizar parcelas em aberto',`<form id="calendarForm"><p>${esc(first.description)}</p>
+    <div class="two"><div class="field"><label for="calendarDay">Dia de todos os vencimentos</label><input type="number" min="1" max="28" id="calendarDay" required value="${Number(first.date.slice(-2))}"></div>
+    <div class="field"><label for="calendarExtra">Parcelas a acrescentar ao final</label><input type="number" min="0" id="calendarExtra" required value="0"></div></div>
+    <p class="advance-note">Os meses das parcelas em aberto são preservados. As parcelas adicionais começam no mês seguinte ao último vencimento. A numeração começa em 1.</p>
+    <p id="calendarPreview" aria-live="polite"></p><div class="modal-foot"><button type="button" class="btn soft" id="calendarCancel">Cancelar</button><button class="btn primary" id="calendarSave">Salvar cronograma</button></div></form>`);
+  const calculate=()=>calendarPlan(group,$('#calendarDay').valueAsNumber,$('#calendarExtra').valueAsNumber);
+  function draw(){
+    try{
+      const rows=calculate();
+      $('#calendarPreview').textContent=rows.length+' parcelas · '+brl(rows.reduce((a,p)=>a+p.value,0))+' · Último vencimento em '+rows.at(-1).date.split('-').reverse().join('/');
+      $('#calendarSave').disabled=false;
+    }catch(err){$('#calendarPreview').textContent=err.message;$('#calendarSave').disabled=true}
+  }
+  $('#calendarForm').oninput=draw;
+  $('#calendarCancel').onclick=closeModal;
+  $('#calendarForm').onsubmit=async event=>{
+    event.preventDefault();
+    const rows=calculate(),planId=first.planId||uid(),ids=new Set(group.map(p=>p.id));
+    $('#calendarSave').disabled=true;
+    await mutate(d=>{
+      if(JSON.stringify(openPlan(d.receivables,first.id))!==JSON.stringify(group))throw Error('O plano mudou. Reabra o cronograma para conferir.');
+      d.receivables=d.receivables.filter(p=>!ids.has(p.id)).concat(rows.map(p=>({...p,id:p.id||uid(),planId})));
+    });
+    closeModal();
+  };
+  draw();
+}
 function editReceivable(id){
   let group;
   try{group=openPlan(state.receivables,id)}catch(err){alert(err.message);return}
@@ -361,6 +405,7 @@ function editReceivable(id){
     <div class="field"><label for="editRcValue">Valor desta parcela (R$)</label><input id="editRcValue" type="number" step="0.01" min="0.01" required value="${first.value}"></div>
     <p class="advance-note">As próximas parcelas em aberto serão recalculadas com o reajuste do plano.</p>
     <div id="editRcPreview" aria-live="polite"></div>
+    ${group.every(p=>p.rate===0&&p.value===group[0].value)?'<button type="button" class="btn soft" id="rcCalendar">Reorganizar vencimentos</button>':''}
     <div class="modal-foot"><button type="button" class="btn soft" id="editRcCancel">Cancelar</button><button class="btn primary" id="editRcSave">Salvar alteração</button></div></form>`);
   const input=$('#editRcValue'),preview=$('#editRcPreview'),save=$('#editRcSave');
   const draw=()=>{
@@ -373,6 +418,7 @@ function editReceivable(id){
   };
   input.oninput=draw;
   draw();
+  if($('#rcCalendar'))$('#rcCalendar').onclick=()=>calendarModal(group);
   $('#editRcCancel').onclick=closeModal;
   $('#editRcForm').onsubmit=async event=>{
     event.preventDefault();
