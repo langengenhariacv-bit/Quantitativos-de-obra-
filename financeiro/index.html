@@ -249,7 +249,7 @@ function parcelasAReceber(total, quantidade, taxa, primeiroVencimento){
     vencimento.setUTCMonth(vencimento.getUTCMonth()+i+1,0);
     vencimento.setUTCDate(Math.min(inicio.getUTCDate(),vencimento.getUTCDate()));
     if(vencimento.getUTCFullYear()>9999) throw Error('O plano excede o limite de data.');
-    parcelas.push({date:vencimento.toISOString().slice(0,10),value:valor/100,number:i+1,rate:taxa});
+    parcelas.push({date:vencimento.toISOString().slice(0,10),value:valor/100,number:i+1,rate:taxa,balanceAfter:saldo,baseCents:Math.round(centavos/quantidade),anchorDay:inicio.getUTCDate()});
   }
   return parcelas.map(p=>({...p,count:parcelas.length}));
 }
@@ -280,18 +280,124 @@ function receivableModal(){
     if(!description){$('#rcDesc').focus();return}
     let parcelas;
     try{parcelas=calcular()}catch(err){$('#rcPreview').textContent=err.message;return}
-    const rows=parcelas.map(p=>({...p,id:uid(),description}));
+    const planId=uid();
+    const rows=parcelas.map(p=>({...p,id:uid(),planId,description}));
     closeModal();
     await mutate(d=>{(d.receivables??=[]).push(...rows)});
+  };
+}
+function monthIndex(date){
+  return Number(date.slice(0,4))*12+Number(date.slice(5,7))-1;
+}
+function openPlan(rows,id){
+  const p=rows.find(row=>row.id===id);
+  if(!p)throw Error('Esta parcela já foi recebida ou excluída.');
+  const group=rows.filter(row=>p.planId?row.planId===p.planId:
+    !row.planId&&row.description===p.description&&row.count===p.count&&row.rate===p.rate&&
+    monthIndex(row.date)-row.number===monthIndex(p.date)-p.number).sort((a,b)=>a.number-b.number);
+  if(new Set(group.map(row=>row.number)).size!==group.length)
+    throw Error('Há planos antigos com a mesma descrição e os mesmos vencimentos. Não foi possível identificar as parcelas deste plano com segurança.');
+  return group;
+}
+function reviseInstallments(group,id,value){
+  const start=group.findIndex(row=>row.id===id);
+  const first=group[start];
+  const cents=Math.round(value*100);
+  if(!Number.isSafeInteger(cents)||cents<1)throw Error('Informe um valor maior que zero.');
+  if(cents===Math.round(first.value*100))return group;
+  const future=group.slice(start);
+  const rate=first.rate/100;
+  const base=first.baseCents||Math.max(...group.map(row=>Math.round(row.value*100)));
+  const anchor=first.anchorDay||Math.max(...group.map(row=>Number(row.date.slice(-2))));
+  // Recupera o saldo dos vencimentos abertos quando há baixas fora de ordem ou dados antigos.
+  let due=0;
+  for(let i=future.length-1;i>=0;i--){
+    if(i+1<future.length){
+      for(let m=future[i].number;m<future[i+1].number;m++)due=Math.round(due/(1+rate));
+    }
+    due+=Math.round(future[i].value*100);
+  }
+  const completeTail=future.at(-1).number===first.count&&future.length===first.count-first.number+1;
+  if(completeTail&&Number.isSafeInteger(first.balanceAfter))due=Math.round(first.value*100)+first.balanceAfter;
+  if(cents>due)throw Error('O valor máximo para esta parcela é '+brl(due/100)+'.');
+  const result=group.slice(0,start).map(row=>({...row,balanceAfter:null}));
+  let balance=due-cents;
+  result.push({...first,value:cents/100,balanceAfter:balance});
+  let previous=first.number;
+  let index=1;
+  while(balance>0){
+    const old=future[index++];
+    const number=old?.number??(Math.max(previous,first.count)+1);
+    if(number>1200)throw Error('O novo cronograma ultrapassa 1.200 parcelas.');
+    const limit=old&&old.number<first.count?Math.round(old.value*100):base;
+    for(let m=previous;m<number;m++){
+      const interest=Math.round(balance*rate);
+      if(!old&&interest>=limit)throw Error('A parcela base não cobre o reajuste mensal do saldo restante.');
+      balance+=interest;
+      if(!Number.isSafeInteger(balance))throw Error('O saldo excede o limite de valor.');
+    }
+    const payment=Math.min(limit,balance);
+    balance-=payment;
+    const month=monthIndex(first.date)+number-first.number;
+    const date=new Date(Date.UTC(Math.floor(month/12),month%12+1,0,12));
+    date.setUTCDate(Math.min(anchor,date.getUTCDate()));
+    if(date.getUTCFullYear()>9999)throw Error('O vencimento excede o limite de data.');
+    result.push({...first,...old,id:old?.id,number,date:old?.date||date.toISOString().slice(0,10),value:payment/100,balanceAfter:balance});
+    previous=number;
+  }
+  // Números já baixados continuam reservados.
+  const openNumbers=new Set(group.map(row=>row.number));
+  let count=first.count;
+  while(count>previous&&openNumbers.has(count))count--;
+  count=Math.max(count,previous);
+  return result.map(row=>({...row,count,baseCents:base,anchorDay:anchor}));
+}
+function editReceivable(id){
+  let group;
+  try{group=openPlan(state.receivables,id)}catch(err){alert(err.message);return}
+  const first=group.find(row=>row.id===id);
+  modal('Editar parcela a receber',`<form id="editRcForm">
+    <p>${esc(first.description)} · Parcela ${first.number} · ${esc(first.date.split('-').reverse().join('/'))}</p>
+    <div class="field"><label for="editRcValue">Valor desta parcela (R$)</label><input id="editRcValue" type="number" step="0.01" min="0.01" required value="${first.value}"></div>
+    <p class="advance-note">As próximas parcelas em aberto serão recalculadas com o reajuste do plano.</p>
+    <div id="editRcPreview" aria-live="polite"></div>
+    <div class="modal-foot"><button type="button" class="btn soft" id="editRcCancel">Cancelar</button><button class="btn primary" id="editRcSave">Salvar alteração</button></div></form>`);
+  const input=$('#editRcValue'),preview=$('#editRcPreview'),save=$('#editRcSave');
+  const draw=()=>{
+    try{
+      const rows=reviseInstallments(group,id,input.valueAsNumber).filter(row=>row.number>=first.number);
+      preview.innerHTML=`<p>Total previsto a partir desta parcela: <b>${brl(rows.reduce((sum,p)=>sum+p.value,0))}</b></p>
+        <details><summary>Ver ${rows.length} parcela(s)</summary>${rows.map(p=>`<div>Parcela ${p.number} · ${esc(p.date.split('-').reverse().join('/'))} · ${brl(p.value)}</div>`).join('')}</details>`;
+      save.disabled=input.valueAsNumber===first.value||!input.validity.valid;
+    }catch(err){preview.textContent=err.message;save.disabled=true}
+  };
+  input.oninput=draw;
+  draw();
+  $('#editRcCancel').onclick=closeModal;
+  $('#editRcForm').onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled)return;
+    const revised=reviseInstallments(group,id,input.valueAsNumber);
+    const planId=first.planId||uid();
+    const oldIds=new Set(group.map(row=>row.id));
+    save.disabled=true;
+    await mutate(d=>{
+      const current=openPlan(d.receivables||[],id);
+      if(JSON.stringify(current)!==JSON.stringify(group))throw Error('O plano mudou. Atualize o fluxo de caixa e confira os valores.');
+      d.receivables=d.receivables.filter(row=>!oldIds.has(row.id)).concat(revised.map(row=>({...row,planId,id:row.id||uid()})));
+    });
+    if(state.receivables?.find(row=>row.id===id)?.value===input.valueAsNumber)closeModal();
+    else draw();
   };
 }
 function renderReceivables(rows){
   $('#receivableTable').innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>Vencimento</th><th>Descrição</th><th>Parcela</th><th>Reajuste mensal</th><th>Valor</th><th></th></tr></thead><tbody>${rows.map(p=>`<tr>
     <td data-label="Vencimento">${esc(p.date.split('-').reverse().join('/'))}</td><td data-label="Descrição">${esc(p.description)}</td>
     <td data-label="Parcela">${p.number}/${p.count}</td><td data-label="Reajuste mensal">${Number(p.rate).toLocaleString('pt-BR',{maximumFractionDigits:12})}%</td>
-    <td data-label="Valor" class="money">${brl(p.value)}</td><td data-label="Ações"><div class="actions"><button class="btn soft sm" data-receive="${p.id}">Receber</button><button class="btn danger sm" data-remove-rc="${p.id}">Excluir</button></div></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nenhuma parcela a receber neste período.</div>';
+    <td data-label="Valor" class="money">${brl(p.value)}</td><td data-label="Ações"><div class="actions"><button class="btn soft sm" data-edit-rc="${p.id}">Editar</button><button class="btn soft sm" data-receive="${p.id}">Receber</button><button class="btn danger sm" data-remove-rc="${p.id}">Excluir</button></div></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nenhuma parcela a receber neste período.</div>';
   $('#receivableTable').onclick=async event=>{
-    const {receive,removeRc}=event.target.dataset;
+    const {receive,removeRc,editRc}=event.target.dataset;
+    if(editRc)return editReceivable(editRc);
     const id=receive||removeRc;
     if(!id)return;
     const parcela=rows.find(p=>p.id===id);
