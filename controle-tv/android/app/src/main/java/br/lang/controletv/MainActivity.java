@@ -33,6 +33,8 @@ public class MainActivity extends Activity {
     private WebView web;
     private volatile TvDriver tv;
     private volatile String brand;
+    /** Último estado da conexão, para a tela que abriu depois de ele chegar. */
+    private volatile String lastState = "[]";
     private IrBlaster ir;
     private AirMouse air;
     private TvFinder finder;
@@ -129,6 +131,9 @@ public class MainActivity extends Activity {
     }
 
     private void onTvState(String state, String detail) {
+        if (!"sub".equals(state) && !"error".equals(state) && !"limited".equals(state) && !"repair".equals(state)) {
+            lastState = new JSONArray().put(state).put(detail).toString();
+        }
         web.evaluateJavascript("window.tvState && window.tvState("
                 + JSONObject.quote(state) + "," + JSONObject.quote(detail) + ")", null);
     }
@@ -198,6 +203,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void reconnect() {
             tv.reconnectIfNeeded();
+        }
+
+        @JavascriptInterface
+        public String lastState() {
+            return lastState;
         }
 
         @JavascriptInterface

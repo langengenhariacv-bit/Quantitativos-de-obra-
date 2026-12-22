@@ -584,6 +584,8 @@ if (!canFind) $('#wifiHint').textContent = 'No navegador, o controle funciona s√
 if (canFind && !B.savedIp()) findTv(true);
 if (B.connected()) tvStatus = 'connected';
 paintStatus();
+// A TV pode ter respondido (ou pedido o c√≥digo) antes de a tela abrir.
+if (B.lastState) { const [s, d] = JSON.parse(B.lastState()); if (s) window.tvState(s, d); }
 </script>
 </body>
 </html>
