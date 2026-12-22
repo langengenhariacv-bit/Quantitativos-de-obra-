@@ -54,6 +54,8 @@ final class LgTv {
     private boolean registered;
     private boolean registerSigned;
     private boolean pointerPending;
+    private long pointerAskedAt;
+    private boolean pointerDenied;
     private int generation;
     private int seq;
     private String ip;
@@ -87,7 +89,7 @@ final class LgTv {
 
     synchronized void forget() {
         closeSockets();
-        prefs.edit().remove("ip").remove("clientKey").remove("certPin").apply();
+        prefs.edit().remove("ip").remove("clientKey").remove("certPin").remove("unsigned").apply();
         state("offline", "");
     }
 
@@ -117,21 +119,46 @@ final class LgTv {
 
     /** Envia uma mensagem crua pelo canal do ponteiro (teclas, mover, clicar, rolar). */
     synchronized boolean pointerSend(String raw) {
-        if (!registered) {
+        if (!registered || pointerDenied) {
             return false;
         }
         if (pointer != null) {
-            pointer.send(raw);
-            return true;
+            if (pointer.send(raw)) {
+                return true;
+            }
+            pointer = null;
         }
         if (queuedKeys.size() < 64) {
             queuedKeys.add(raw);
         }
-        if (!pointerPending) {
-            pointerPending = true;
-            send("request", "ptr_" + (++seq), POINTER_URI, null);
-        }
+        askPointer();
         return true;
+    }
+
+    private void askPointer() {
+        // Se a TV não respondeu em 5 s, pede de novo em vez de travar as setas.
+        long now = System.currentTimeMillis();
+        if (pointerPending && now - pointerAskedAt < 5000) {
+            return;
+        }
+        pointerPending = true;
+        pointerAskedAt = now;
+        send("request", "ptr_" + (++seq), POINTER_URI, null);
+    }
+
+    /**
+     * A partir do webOS 26 (firmware 43) a TV aceita o pareamento antigo, mas nega o canal das
+     * setas (401). Refaz o pareamento com o manifesto sem assinatura; a TV pede para aceitar de novo.
+     */
+    private void repair() {
+        prefs.edit().remove("clientKey").putBoolean("unsigned", true).apply();
+        state("repair", "");
+        connect(ip);
+    }
+
+    private static boolean denied(String error) {
+        String e = error.toLowerCase();
+        return e.contains("401") || e.contains("insufficient permission");
     }
 
     /**
@@ -158,6 +185,7 @@ final class LgTv {
         pointer = null;
         registered = false;
         pointerPending = false;
+        pointerDenied = false;
         queuedKeys.clear();
     }
 
@@ -173,7 +201,7 @@ final class LgTv {
                         return;
                     }
                     opened = true;
-                    register(true);
+                    register(!prefs.getBoolean("unsigned", false));
                 }
             }
 
@@ -198,6 +226,11 @@ final class LgTv {
                     }
                     dropped(t.getMessage());
                 }
+            }
+
+            @Override
+            public void onClosing(WebSocket ws, int code, String reason) {
+                ws.close(1000, null); // sem isto o OkHttp nunca chama onClosed
             }
 
             @Override
@@ -235,6 +268,9 @@ final class LgTv {
                 pairing.put("client-key", key);
             }
             registerSigned = signed;
+            if (!signed) {
+                prefs.edit().putBoolean("unsigned", true).apply();
+            }
             send("register", "reg_" + (++seq), null, pairing);
         } catch (JSONException e) {
             state("refused", e.getMessage());
@@ -260,6 +296,7 @@ final class LgTv {
                 }
                 registered = true;
                 state("connected", ip);
+                askPointer(); // já deixa o canal das setas pronto
             } else if ("response".equals(type) && payload != null
                     && "PROMPT".equals(payload.optString("pairingType"))) {
                 state("prompt", "");
@@ -271,6 +308,13 @@ final class LgTv {
                     state("refused", error);
                 }
             }
+            return;
+        }
+
+        String failure = "error".equals(type) ? message.optString("error") : "";
+        if (registerSigned && denied(failure)
+                && (id.startsWith("ptr_") || failure.toLowerCase().contains("not registered"))) {
+            repair();
             return;
         }
 
@@ -289,15 +333,19 @@ final class LgTv {
             } else {
                 pointerPending = false;
                 queuedKeys.clear();
+                if (denied(failure)) {
+                    pointerDenied = true;
+                    return;
+                }
             }
         }
 
         if ("error".equals(type)) {
-            state("error", message.optString("error"));
+            state("error", failure);
         }
     }
 
-    private void openPointer(String path) {
+    private void openPointer(final String path) {
         final int gen = generation;
         http.newWebSocket(new Request.Builder().url(path).build(), new WebSocketListener() {
             @Override
@@ -319,14 +367,30 @@ final class LgTv {
             @Override
             public void onFailure(WebSocket ws, Throwable t, Response response) {
                 synchronized (LgTv.this) {
-                    if (pointer == ws) {
+                    boolean opened = pointer == ws;
+                    if (opened) {
                         pointer = null;
+                    }
+                    if (gen == generation && !opened && path.startsWith("ws://")) {
+                        // TVs novas só aceitam a porta segura, mesmo devolvendo um endereço ws://.
+                        openPointer(path.replaceFirst("^ws://([^/:]+)(:\\d+)?", "wss://$1:3001"));
+                        return;
                     }
                     if (gen == generation) {
                         pointerPending = false;
                         queuedKeys.clear();
                     }
                 }
+            }
+
+            @Override
+            public void onClosing(WebSocket ws, int code, String reason) {
+                synchronized (LgTv.this) {
+                    if (pointer == ws) {
+                        pointer = null; // a próxima tecla abre um canal novo
+                    }
+                }
+                ws.close(1000, null);
             }
 
             @Override

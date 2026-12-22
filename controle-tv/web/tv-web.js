@@ -14,7 +14,7 @@
   const pairingReady = fetch('pairing.json').then(r => r.json()).then(j => { pairingTemplate = j; });
 
   let ws = null, pointer = null, registered = false, registerSigned = true;
-  let seq = 0, gen = 0, ip = '', pointerPending = false, queued = [];
+  let seq = 0, gen = 0, ip = '', pointerPending = false, pointerAskedAt = 0, pointerDenied = false, queued = [];
 
   const emit = (state, detail) => { if (window.tvState) window.tvState(state, detail || ''); };
 
@@ -37,6 +37,7 @@
     const key = store.get('lg_key');
     if (key) p['client-key'] = key;
     registerSigned = signed;
+    if (!signed) store.set('lg_unsigned', '1');
     send('register', 'reg_' + (++seq), null, p);
   }
 
@@ -47,7 +48,18 @@
     ws = pointer = null;
     registered = false;
     pointerPending = false;
+    pointerDenied = false;
     queued = [];
+  }
+
+  // A partir do webOS 26 (firmware 43) a TV aceita o pareamento antigo, mas nega o canal das
+  // setas (401). Refaz o pareamento com o manifesto sem assinatura; a TV pede para aceitar de novo.
+  const denied = error => /401|insufficient permission/i.test(error || '');
+  function repair() {
+    store.del('lg_key');
+    store.set('lg_unsigned', '1');
+    emit('repair');
+    connect(ip);
   }
 
   function connect(address) {
@@ -71,7 +83,7 @@
         if (g !== gen) { s.close(); return; }
         opened = true;
         clearTimeout(timer);
-        pairingReady.then(() => { if (g === gen) register(true); });
+        pairingReady.then(() => { if (g === gen) register(!store.get('lg_unsigned')); });
       };
       s.onmessage = e => { if (g === gen) handle(e.data); };
       s.onclose = () => {
@@ -95,6 +107,7 @@
         if (payload['client-key']) store.set('lg_key', payload['client-key']);
         registered = true;
         emit('connected', ip);
+        askPointer();            // já deixa o canal das setas pronto
       } else if (d.type === 'response' && payload.pairingType === 'PROMPT') {
         emit('prompt');
       } else if (d.type === 'error') {
@@ -103,13 +116,18 @@
       }
       return;
     }
+    if (d.type === 'error' && registerSigned && denied(d.error)
+        && (id.startsWith('ptr_') || /not registered/i.test(d.error))) { repair(); return; }
     if (id.startsWith('sub_')) {
       if (d.type !== 'error') emit('sub', JSON.stringify(payload));
       return;
     }
     if (id.startsWith('ptr_')) {
       if (payload.socketPath) openPointer(payload.socketPath);
-      else { pointerPending = false; queued = []; }
+      else {
+        pointerPending = false; queued = [];
+        if (denied(d.error)) { pointerDenied = true; return; }
+      }
     }
     if (d.type === 'error') emit('error', d.error);
   }
@@ -139,11 +157,19 @@
 
   // Canal do ponteiro: teclas, mover, clicar e rolar.
   function pointerSend(raw) {
-    if (!registered) return false;
+    if (!registered || pointerDenied) return false;
     if (pointer && pointer.readyState === 1) { pointer.send(raw); return true; }
     if (queued.length < 64) queued.push(raw);
-    if (!pointerPending) { pointerPending = true; send('request', 'ptr_' + (++seq), POINTER_URI, null); }
+    askPointer();
     return true;
+  }
+
+  function askPointer() {
+    // Se a TV não respondeu em 5 s, pede de novo em vez de travar as setas.
+    if (pointerPending && Date.now() - pointerAskedAt < 5000) return;
+    pointerPending = true;
+    pointerAskedAt = Date.now();
+    send('request', 'ptr_' + (++seq), POINTER_URI, null);
   }
 
   window.TV = {
@@ -151,7 +177,7 @@
     ir: () => false,
     connected: () => registered,
     connect,
-    forget() { closeAll(); store.del('lg_ip'); store.del('lg_key'); emit('offline', ''); },
+    forget() { closeAll(); store.del('lg_ip'); store.del('lg_key'); store.del('lg_unsigned'); emit('offline', ''); },
     request(uri, payload) {
       if (!registered) return false;
       let p = null;
