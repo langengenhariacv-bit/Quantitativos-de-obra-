@@ -41,6 +41,8 @@ def roda(marca, comando, extra=''):
     open(f'/tmp/{marca}.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
     confere('app não fechou', bool(adb('shell', 'pidof', APP).strip())); tv.kill(); print(adb('logcat', '-d', '-b', 'crash')[-3000:], '\n'.join(l[:220] for l in adb('logcat', '-d').splitlines() if APP in l and re.search(r'Killing|died|Force|Start proc|START|ANR|finish|Displayed', l))[-2500:]); adb('logcat', '-b', 'crash', '-c'); print('      TV:', ler().replace('\n', ' ; ')[:700])
 py = [sys.executable, 'tvs.py']
+time.sleep(60)  # deixa o emulador terminar as atualizações do Google
+roda('samsung', py + ['samsung']); roda('roku', py + ['roku'])
 roda('lg', ['node', 'tv.js', 'nova'], "<string name='clientKey'>antiga</string>")
 roda('google', py + ['google'])
 print('FALHAS:', falhas or 'nenhuma'); sys.exit(bool(falhas))
