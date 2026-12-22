@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <style>
-:root{--bg:#111;--card:#1d1d1f;--btn:#2a2a2d;--btn2:#38383c;--txt:#f2f2f2;--mut:#9a9aa0;--acc:#e0245e;--ok:#2ecc71;--ir:#f5a623}
+:root{--bg:#111;--card:#1d1d1f;--btn:#2a2a2d;--btn2:#38383c;--txt:#f2f2f2;--mut:#9a9aa0;--acc:#e0245e;--ok:#2ecc71;--ir:#4aa3ff}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--txt);font:15px system-ui,-apple-system,Roboto,sans-serif;user-select:none}
 main{max-width:420px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom))}
@@ -43,7 +43,7 @@ button:active,button.hold{background:var(--btn2);transform:scale(.97)}
 .wifi-only{position:relative}
 .ghost{background:transparent;color:var(--mut);font-weight:400}
 button.on{background:var(--txt);color:#111}
-.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.tabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin-bottom:12px}
 .tabs button{padding:9px 4px;font-size:13px;font-weight:500}
 #pad{position:relative;height:290px;border-radius:16px;background:var(--btn);touch-action:none;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #pad.active{background:#303034}
@@ -62,6 +62,19 @@ button.on{background:var(--txt);color:#111}
 #volBar::-moz-range-progress{height:8px;border-radius:8px;background:var(--txt)}
 #volBar::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:#fff;border:0}
 #volBar:disabled{opacity:.35}
+#wand{position:relative;height:250px;border-radius:16px;background:var(--btn);touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 20px;border:2px solid transparent;transition:border-color .2s}
+#wand.live{border-color:var(--ok)}
+#wand.press{background:#38383c}
+#wandIcon{height:56px;transition:transform .08s linear}
+#wand.live #wandIcon{color:var(--ok)}
+.tabs svg{vertical-align:-2px}
+#code{text-transform:uppercase}
+#code::placeholder{text-transform:none}
+#wandState{font-weight:700}
+#wandHint{color:var(--mut);font-size:13px;line-height:1.5}
+#wand>*{pointer-events:none}
+select{width:100%;background:var(--btn);border:0;border-radius:12px;color:var(--txt);padding:12px;font-size:16px}
+.go{background:var(--ok);color:#06240f}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90%;text-align:center}
 #toast.show{opacity:1}
 </style>
@@ -77,7 +90,7 @@ button.on{background:var(--txt);color:#111}
 </section>
 
 <section class="card">
-  <div class="tabs" id="navTabs"><button data-nav="keys">✥ Setas</button><button data-nav="pad">🖱 Touchpad</button></div>
+  <div class="tabs" id="navTabs"><button data-nav="keys">✥ Setas</button><button data-nav="pad">🖱 Touchpad</button><button data-nav="wand" style="display:none"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20 13 11" stroke-width="3"/><path d="M17 3v4M15 5h4M20 10v3M18.5 11.5h3M10 3v3M8.5 4.5h3"/></svg> Varinha</button></div>
   <div id="navKeys">
   <div class="dpad">
     <span></span><button data-k="UP" data-repeat>▲</button><span></span>
@@ -87,6 +100,11 @@ button.on{background:var(--txt);color:#111}
   </div>
   <div id="navPad" style="display:none">
     <div id="pad"><div id="padHint">Arraste o dedo para mover o ponteiro.<br>Toque rápido para clicar.<br>Role com dois dedos ou na faixa ⇕ à direita.</div><div id="padScroll">⇕</div><div id="padDot"></div></div>
+  </div>
+  <div id="navWand" style="display:none">
+    <div id="wand" role="button" aria-label="Varinha: toque para clicar"><div id="wandIcon"><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20 13 11" stroke-width="3"/><path d="M17 3v4M15 5h4M20 10v3M18.5 11.5h3M10 3v3M8.5 4.5h3"/></svg></div><div id="wandState">Varinha desligada</div><div id="wandHint">Toque para ligar.</div></div>
+    <div class="seg" id="wandSpeed"><button data-gain="28">Lenta</button><button data-gain="45">Normal</button><button data-gain="70">Rápida</button></div>
+    <div class="row" style="margin-top:6px"><button id="wandOff" class="ghost">Desligar</button><button id="wandFlip" class="ghost">⇄ Inverter direção</button></div>
   </div>
   <div class="grid3" style="margin-top:10px">
     <button data-k="BACK">↩ Voltar</button><button data-k="MENU">⚙ Menu</button><button data-k="EXIT">✕ Sair</button>
@@ -109,11 +127,11 @@ button.on{background:var(--txt);color:#111}
 <section class="card">
   <h2>Apps e entradas <span style="font-weight:400">(Wi-Fi)</span></h2>
   <div class="grid3">
-    <button data-app="netflix">Netflix</button>
-    <button data-app="youtube.leanback.v4">YouTube</button>
-    <button data-app="amazon">Prime</button>
-    <button data-app="com.disney.disneyplus-prod">Disney+</button>
-    <button data-app="globoplay">Globoplay</button>
+    <button data-app="netflix" data-a="netflix">Netflix</button>
+    <button data-app="youtube.leanback.v4" data-a="youtube">YouTube</button>
+    <button data-app="amazon" data-a="prime">Prime</button>
+    <button data-app="com.disney.disneyplus-prod" data-a="disney">Disney+</button>
+    <button data-app="globoplay" data-a="globoplay">Globoplay</button>
     <button data-app="com.webos.app.inputpicker" data-ir="INPUT">Entradas</button>
   </div>
 </section>
@@ -133,8 +151,12 @@ button.on{background:var(--txt);color:#111}
 
 <section class="card">
   <h2>Conexão</h2>
-  <p class="hint">Wi-Fi: digite o IP da TV (na TV: Configurações → Geral → Rede → Wi-Fi → Configurações avançadas) e aceite o pedido na tela.<span id="irHint"> Sem Wi-Fi, o app usa o infravermelho — aponte o celular para a TV.</span></p>
-  <p class="hint" id="cert" style="display:none;color:#ffcf8a">Não consegui falar com a TV. Abra <a id="certLink" target="_blank" style="color:#7fb3ff">este link</a>, toque em <b>Mostrar detalhes → Visitar este site</b> (iPhone) ou <b>Avançado → Continuar</b> (Android), volte aqui e toque em Conectar. Confira também se o celular está no mesmo Wi-Fi da TV.</p>
+  <p class="hint"><span id="wifiHint">Wi-Fi: funciona com LG, Samsung, Roku e Google TV/Android TV. Toque em procurar ou digite o IP que aparece nas configurações de rede da TV.</span><span id="irHint"> Sem Wi-Fi, o app usa o infravermelho — aponte o celular para a TV.</span></p>
+  <div id="codeBox" style="display:none;margin-bottom:12px">
+    <p class="hint" style="color:var(--txt)">Digite o código de 6 letras e números que apareceu na TV:</p>
+    <div class="row"><input id="code" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="ex.: 4F2A9C"><button id="sendCode" style="flex:0 0 100px">Parear</button></div>
+  </div>
+  <p class="hint" id="cert" style="display:none;color:#ff9db0">Não consegui falar com a TV. Abra <a id="certLink" target="_blank" style="color:#7fb3ff">este link</a>, toque em <b>Mostrar detalhes → Visitar este site</b> (iPhone) ou <b>Avançado → Continuar</b> (Android), volte aqui e toque em Conectar. Confira também se o celular está no mesmo Wi-Fi da TV.</p>
   <div class="row" id="findRow" style="display:none;margin-bottom:10px"><button id="find">🔍 Procurar TV na rede</button></div>
   <div id="found" class="col" style="margin-bottom:10px"></div>
   <div class="row"><input id="ip" inputmode="decimal" placeholder="ex.: 192.168.0.50"><button id="go" style="flex:0 0 100px">Conectar</button></div>
@@ -142,6 +164,18 @@ button.on{background:var(--txt);color:#111}
     <button data-mode="auto">Automático</button><button data-mode="wifi">Só Wi-Fi</button><button data-mode="ir">Só infraverm.</button>
   </div>
   <div class="row" style="margin-top:6px"><button id="forget" class="ghost">Esquecer TV</button></div>
+</section>
+
+<section class="card" id="irCard" style="display:none">
+  <h2>Marca da TV (infravermelho)</h2>
+  <p class="hint">Escolha a marca e teste apontando o celular para a TV. Se ela não reagir, passe para o próximo código.</p>
+  <select id="irBrand" aria-label="Marca da TV"></select>
+  <div id="irTest" style="display:none;margin-top:12px">
+    <p class="hint" id="irCount" style="color:var(--txt)"></p>
+    <div class="grid3"><button data-try="VOLUMEUP">Volume ＋</button><button data-try="MUTE">🔇 Mudo</button><button data-try="POWER">⏻ Liga</button></div>
+    <div class="row" style="margin-top:10px"><button id="irPrev">Anterior</button><button id="irNext">Não reagiu, próximo</button></div>
+    <div class="row" style="margin-top:10px"><button id="irOk" class="go">Funcionou, usar este</button></div>
+  </div>
 </section>
 </main>
 <div id="toast"></div>
@@ -156,6 +190,8 @@ const B = window.TV || {
 };
 const $ = s => document.querySelector(s);
 const hasIr = B.hasIr();
+const brand = () => (B.brand ? B.brand() : 'lg');
+const isLg = () => brand() === 'lg';
 let mode = B.getPref('mode') || 'auto';
 let muted = false;
 let tvStatus = 'offline';
@@ -171,8 +207,8 @@ const canIr = () => mode !== 'wifi' && hasIr;
 function paintStatus() {
   const st = $('#st'), label = $('#st span');
   st.className = '';
-  const texts = { connecting: 'conectando…', prompt: 'aceite na TV', refused: 'TV recusou' };
-  if (mode !== 'ir' && tvStatus === 'connected') { st.className = 'wifi'; label.textContent = 'Wi-Fi'; }
+  const texts = { connecting: 'conectando…', prompt: 'aceite na TV', code: 'digite o código', codebad: 'digite o código', refused: 'TV recusou' };
+  if (mode !== 'ir' && tvStatus === 'connected') { st.className = 'wifi'; label.textContent = 'Wi-Fi' + ({ samsung: ' · Samsung', roku: ' · Roku', google: ' · Google TV' }[brand()] || ''); }
   else if (texts[tvStatus] && mode !== 'ir') label.textContent = texts[tvStatus];
   else if (canIr()) { st.className = 'ir'; label.textContent = 'infravermelho'; }
   else label.textContent = 'desconectado';
@@ -183,6 +219,12 @@ window.tvState = (state, detail) => {
   if (state === 'error') { toast('TV: ' + detail); return; }
   if (state === 'sub') { onTvData(detail); return; }
   if (state === 'repair') { toast('A TV bloqueou as setas. Aceite o novo pedido na tela da TV.', 6000); return; }
+  if (state === 'limited') { toast('A Roku bloqueou o controle. Na TV: Configurações → Sistema → Configurações avançadas → Controle por aplicativos móveis → Ativado', 9000); return; }
+  if (state === 'codebad') toast('Código errado. Confira na TV e digite de novo.', 4000);
+  if (state === 'code' || state === 'codebad') {
+    $('#codeBox').style.display = 'block'; $('#code').value = '';
+    $('#codeBox').scrollIntoView({ block: 'center' }); $('#code').focus();
+  } else $('#codeBox').style.display = 'none';
   tvStatus = state;
   const cert = $('#cert');
   if (state === 'offline' && detail === 'cert') {
@@ -191,7 +233,8 @@ window.tvState = (state, detail) => {
   } else if (state !== 'offline') cert.style.display = 'none';
   if (state === 'prompt') toast('Confirme o pedido de conexão na TV');
   if (state === 'refused') toast('A TV recusou a conexão');
-  if (state === 'connected' && B.subscribe) { B.subscribe('ssap://audio/getVolume'); queryVol(); }
+  if (state === 'connected') { pointerOk = true; suggestIr(); paintWand(); }
+  if (state === 'connected' && isLg() && B.subscribe) { B.subscribe('ssap://audio/getVolume'); queryVol(); }
   if (state !== 'connected') vol = null;
   paintStatus();
 };
@@ -213,7 +256,7 @@ function paintVol() {
   const on = useWifi() && vol !== null;
   const shown = dragging ? +bar.value : vol;
   $('#volNum').innerHTML = on ? shown + (muted ? '<small>mudo</small>' : '') : '—';
-  bar.disabled = !on;
+  bar.disabled = !on || !isLg();          // só a LG aceita ir direto a um volume
   if (on && !dragging) bar.value = vol;
   bar.style.setProperty('--p', (on ? (bar.value / bar.max) * 100 : 0) + '%');
   document.querySelector('[data-mute]').classList.toggle('on', on && muted);
@@ -227,11 +270,17 @@ bar.addEventListener('input', () => {
 });
 bar.addEventListener('change', () => { sendVol(+bar.value); vol = +bar.value; dragging = false; volLast = -1; B.vibrate(); paintVol(); queryVol(); });
 
+// Nas outras marcas, cada botão vira uma tecla do controle original.
+function actOther(b, name) {
+  if (b.dataset.a) { if (!B.app(b.dataset.a)) toast('Esta TV não abre esse app pelo controle'); return true; }
+  return !!name && B.key(name);
+}
+
 function act(b) {
   B.vibrate();
   const k = b.dataset.k, u = b.dataset.u, app = b.dataset.app, irName = b.dataset.ir || k;
   if (b.id === 'power') {
-    if (useWifi()) { B.request('ssap://system/turnOff', ''); return; }
+    if (useWifi()) { if (isLg()) B.request('ssap://system/turnOff', ''); else B.key('POWER'); return; }
     if (canIr() && B.ir('POWER')) {
       // Depois de ligar pelo infravermelho, tenta voltar para o Wi-Fi.
       if (mode === 'auto' && B.savedIp()) setTimeout(() => { if (!B.connected()) B.connect(B.savedIp()); }, 9000);
@@ -239,7 +288,10 @@ function act(b) {
     }
     toast('Sem conexão com a TV'); return;
   }
-  if (useWifi()) {
+  if (useWifi() && !isLg()) {
+    if (actOther(b, irName)) return;
+    if (!canIr()) { toast('Esta TV não tem esse botão'); return; }
+  } else if (useWifi()) {
     if (k) {
       if (B.key(k)) return;
       // A TV negou as teclas pelo Wi-Fi: usa o infravermelho, se houver.
@@ -250,7 +302,7 @@ function act(b) {
     if (app) { B.request('ssap://system.launcher/launch', JSON.stringify({ id: app })); return; }
     if (u) { B.request(u, ''); return; }
   }
-  if (irName && canIr()) { if (!B.ir(irName)) toast('Falha ao enviar o infravermelho'); return; }
+  if (irName && canIr()) { if (!B.ir(irName)) toast('O código infravermelho desta marca não tem esse botão'); return; }
   toast(app ? 'Apps só abrem pelo Wi-Fi' : 'Sem conexão com a TV');
 }
 
@@ -278,24 +330,25 @@ $('#go').onclick = () => {
 };
 // Busca automática (só no app Android: o navegador não consegue procurar na rede).
 const canFind = typeof B.findTv === 'function';
+const connectFound = tv => B.connectTo ? B.connectTo(tv.ip, tv.brand || 'lg') : B.connect(tv.ip);
 function findTv(auto) {
   const btn = $('#find');
   btn.disabled = true; btn.textContent = 'Procurando…';
   $('#found').innerHTML = '';
   window.tvFound = tvs => {
     btn.disabled = false; btn.textContent = '🔍 Procurar TV na rede';
-    if (!tvs.length) { if (!auto) toast('Nenhuma TV LG encontrada. Confira se ela está ligada e no mesmo Wi-Fi.'); return; }
+    if (!tvs.length) { if (!auto) toast('Nenhuma TV encontrada. Confira se ela está ligada e no mesmo Wi-Fi.'); return; }
     if (tvs.length === 1) {
       $('#ip').value = tvs[0].ip;
       toast('Encontrei ' + tvs[0].name + ' (' + tvs[0].ip + ')');
       if (mode === 'ir') setMode('auto');
-      B.connect(tvs[0].ip);
+      connectFound(tvs[0]);
       return;
     }
     tvs.forEach(tv => {
       const b = document.createElement('button');
       b.textContent = tv.name + ' — ' + tv.ip;
-      b.onclick = () => { $('#ip').value = tv.ip; $('#found').innerHTML = ''; if (mode === 'ir') setMode('auto'); B.connect(tv.ip); };
+      b.onclick = () => { $('#ip').value = tv.ip; $('#found').innerHTML = ''; if (mode === 'ir') setMode('auto'); connectFound(tv); };
       $('#found').appendChild(b);
     });
   };
@@ -303,12 +356,16 @@ function findTv(auto) {
 }
 if (canFind) { $('#findRow').style.display = ''; $('#find').onclick = () => findTv(false); }
 
+const sendCode = () => { const c = $('#code').value.trim(); if (c.length === 6) B.submitCode(c); else toast('O código tem 6 letras e números'); };
+if (B.submitCode) { $('#sendCode').onclick = sendCode; $('#code').addEventListener('keydown', e => { if (e.key === 'Enter') sendCode(); }); }
+
 $('#forget').onclick = () => { B.forget(); $('#ip').value = ''; toast('TV esquecida'); };
 $('#sendText').onclick = () => {
   const t = $('#text').value;
   if (!t) return;
   if (!useWifi()) { toast('Digitar só funciona pelo Wi-Fi'); return; }
-  B.request('ssap://com.webos.service.ime/insertText', JSON.stringify({ text: t, replace: 0 }));
+  if (isLg()) B.request('ssap://com.webos.service.ime/insertText', JSON.stringify({ text: t, replace: 0 }));
+  else B.text(t);
   $('#text').value = '';
 };
 
@@ -319,14 +376,160 @@ function setMode(m) {
 }
 document.querySelectorAll('#mode button').forEach(x => x.onclick = () => setMode(x.dataset.mode));
 
+// ---------- Varinha: o giro do celular move o ponteiro (LG) ou anda com as setas (outras) ----------
+const wand = { on: false, held: false, gain: +B.getPref('wandGain') || 45, flip: B.getPref('wandFlip') === '1' ? -1 : 1,
+  x: 0, y: 0, s: 0, ax: 0, ay: 0, last: 0, tilt: 0 };
+let pointerOk = true;                       // vira false quando a LG recusa o ponteiro
+const STEP = 9;                             // graus de giro para cada seta
+const wandPointer = () => useWifi() && isLg() && pointerOk;
+const canWand = () => (B.hasGyro ? B.hasGyro() : false);
+
+function wandKey(name) {
+  if (useWifi() && B.key(name)) return true;
+  return canIr() && B.ir(name);
+}
+function wandSend(raw) {
+  if (B.pointer(raw)) return true;
+  pointerOk = false; paintWand();
+  return false;
+}
+// Giro em radianos nos eixos do aparelho e o vetor "para cima": sobra só o giro para os lados e para
+// cima/baixo, não importa a inclinação em que o celular é segurado.
+window.tvTurn = (gx, gy, gz, ux, uy, uz, dt) => {
+  if (!wand.on) return;
+  const n = Math.hypot(ux, uy, uz) || 1; ux /= n; uy /= n; uz /= n;
+  // Deitado, a "ponta" é o topo do celular; em pé, é a câmera de trás.
+  let rx, ry, rz;
+  if (Math.abs(uy) > 0.7) { rx = uy; ry = -ux; rz = 0; } else { rx = uz; ry = 0; rz = -ux; }
+  const r = Math.hypot(rx, ry, rz) || 1;
+  const deg = 180 / Math.PI;
+  const yaw = -(gx * ux + gy * uy + gz * uz) * deg * wand.flip;
+  const pitch = -(gx * rx + gy * ry + gz * rz) / r * deg * wand.flip;
+  wand.tilt += (Math.max(-28, Math.min(28, yaw * 14)) - wand.tilt) * 0.3;
+  $('#wandIcon').style.transform = 'rotate(' + wand.tilt.toFixed(1) + 'deg)';
+  if (wand.held) return;                    // dedo na tela = ponteiro parado
+  const speed = Math.hypot(yaw, pitch) / (dt || 0.016);
+  // Tremor da mão quase não mexe; movimento rápido vai mais longe.
+  const k = speed < 4 ? (speed / 4) * 0.9 + 0.1 : 1 + Math.min(speed - 4, 140) * 0.004;
+  if (wandPointer()) {
+    wand.x += yaw * wand.gain * k; wand.y += pitch * wand.gain * k;
+    const dx = Math.trunc(wand.x), dy = Math.trunc(wand.y);
+    if (dx || dy) { wand.x -= dx; wand.y -= dy; wandSend('type:move\ndx:' + dx + '\ndy:' + dy + '\ndown:0\n\n'); }
+    return;
+  }
+  wand.ax += yaw * Math.min(k, 1) * wand.gain / 45; wand.ay += pitch * Math.min(k, 1) * wand.gain / 45;
+  const now = performance.now(), wide = Math.abs(wand.ax) >= Math.abs(wand.ay);
+  if (Math.abs(wide ? wand.ax : wand.ay) < STEP || now - wand.last < (useWifi() ? 140 : 260)) return;
+  wand.last = now;
+  const name = wide ? (wand.ax > 0 ? 'RIGHT' : 'LEFT') : (wand.ay > 0 ? 'DOWN' : 'UP');
+  if (wide) { wand.ax -= Math.sign(wand.ax) * STEP; wand.ay = 0; } else { wand.ay -= Math.sign(wand.ay) * STEP; wand.ax = 0; }
+  wand.ax = Math.max(-STEP, Math.min(STEP, wand.ax)); wand.ay = Math.max(-STEP, Math.min(STEP, wand.ay));
+  if (wandKey(name)) B.vibrate();
+};
+function paintWand() {
+  $('#wand').classList.toggle('live', wand.on);
+  $('#wandState').textContent = !wand.on ? 'Varinha desligada' : wandPointer() ? 'Aponte para a TV' : 'Gire para andar pelo menu';
+  $('#wandHint').innerHTML = !wand.on ? 'Toque para ligar.' : 'Toque rápido = OK<br>Segure = solta o ponteiro para reposicionar a mão<br>Arraste para cima ou para baixo = rolar';
+  $('#wandOff').style.visibility = wand.on ? '' : 'hidden';
+  document.querySelectorAll('#wandSpeed button').forEach(x => x.classList.toggle('on', +x.dataset.gain === wand.gain));
+  $('#wandFlip').classList.toggle('on', wand.flip < 0);
+}
+async function wandStart() {
+  if (wand.on) return;
+  if (!useWifi() && !canIr()) { toast('Conecte a TV primeiro'); paintWand(); return; }
+  if (await B.gyro(true) === false) { toast('O celular não liberou o sensor de movimento'); paintWand(); return; }
+  Object.assign(wand, { on: true, held: false, x: 0, y: 0, s: 0, ax: 0, ay: 0 });
+  paintWand();
+}
+function wandStop() {
+  if (wand.on) { wand.on = false; B.gyro(false); }
+  $('#wandIcon').style.transform = '';
+  paintWand();
+}
+window.tvPaused = wandStop;
+(function () {
+  const el = $('#wand');
+  let id = null, y0 = 0, y = 0, t0 = 0, rolled = false, started = false;
+  el.addEventListener('pointerdown', e => {
+    if (id !== null) return;
+    id = e.pointerId; el.setPointerCapture(id);
+    started = wand.on; wand.held = true; rolled = false; y0 = y = e.clientY; t0 = performance.now(); wand.s = 0;
+    el.classList.add('press');
+  });
+  el.addEventListener('pointermove', e => {
+    if (e.pointerId !== id || !started) return;
+    if (!rolled && Math.abs(e.clientY - y0) < 14) return;
+    rolled = true;
+    wand.s += y - e.clientY; y = e.clientY;
+    if (wandPointer()) {
+      const ds = Math.trunc(wand.s * 0.35);
+      if (ds) { wand.s -= ds / 0.35; wandSend('type:scroll\ndx:0\ndy:' + ds + '\n\n'); }
+    } else if (Math.abs(wand.s) > 40) { wandKey(wand.s > 0 ? 'DOWN' : 'UP'); wand.s = 0; B.vibrate(); }
+  });
+  function up(e) {
+    if (e.pointerId !== id) return;
+    id = null; wand.held = false; wand.x = wand.y = wand.ax = wand.ay = 0;
+    el.classList.remove('press');
+    const quick = !rolled && performance.now() - t0 < 350;
+    if (e.type === 'pointercancel' || !quick) return;
+    if (!started) { wandStart(); return; }
+    B.vibrate();
+    if (!wandPointer() || !wandSend('type:click\n\n')) wandKey('ENTER');
+  }
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+})();
+document.querySelectorAll('#wandSpeed button').forEach(x => x.onclick = () => { wand.gain = +x.dataset.gain; B.setPref('wandGain', x.dataset.gain); paintWand(); });
+$('#wandFlip').onclick = () => { wand.flip = -wand.flip; B.setPref('wandFlip', wand.flip < 0 ? '1' : ''); paintWand(); };
+$('#wandOff').onclick = wandStop;
+if (canWand()) document.querySelector('[data-nav="wand"]').style.display = '';
+
+// ---------- Marca no infravermelho ----------
+let irData = null, irList = [], irAt = 0;
+const IR_TOP = ['LG', 'Samsung', 'TCL', 'Semp TCL', 'Semp Toshiba', 'Philco', 'AOC', 'Roku TV', 'Philips', 'Sony', 'Panasonic', 'Toshiba', 'Hisense', 'CCE', 'Gradiente', 'Mitsubishi'];
+function paintIr() {
+  $('#irTest').style.display = irList.length ? '' : 'none';
+  if (irList.length) $('#irCount').textContent = 'Código ' + (irAt + 1) + ' de ' + irList.length + (irList[irAt] === B.irSet() ? ' (em uso)' : '');
+  $('#irPrev').disabled = irAt === 0; $('#irNext').disabled = irAt >= irList.length - 1;
+}
+// Conectou por Wi-Fi e nunca escolheu marca: já deixa o infravermelho da mesma marca.
+function suggestIr() {
+  const name = { lg: 'LG', samsung: 'Samsung', roku: 'Roku TV' }[brand()];
+  if (irData && name && B.irChosen && !B.irChosen()) B.irUse(irData.marcas[name][0]);
+}
+if (hasIr && B.irBrands) {
+  try { irData = JSON.parse(B.irBrands()); } catch (e) {}
+  if (irData && irData.marcas) {
+    const sel = $('#irBrand'), add = (parent, value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; parent.appendChild(o); };
+    const group = label => { const g = document.createElement('optgroup'); g.label = label; sel.appendChild(g); return g; };
+    add(sel, '', 'Escolha a marca…'); add(sel, '*', 'Não sei a marca (testar todas)');
+    const top = group('Mais comuns'), rest = group('Outras');
+    IR_TOP.filter(m => irData.marcas[m]).forEach(m => add(top, m, m));
+    Object.keys(irData.marcas).filter(m => !IR_TOP.includes(m)).forEach(m => add(rest, m, m));
+    sel.value = B.getPref('irBrand');
+    sel.onchange = () => {
+      irList = sel.value === '*' ? irData.todos : irData.marcas[sel.value] || []; irAt = 0;
+      B.setPref('irBrand', sel.value);
+      if (irList.length && sel.value !== '*') B.irUse(irList[0]);
+      paintIr();
+    };
+    document.querySelectorAll('[data-try]').forEach(b => b.onclick = () => { B.vibrate(); if (!B.irTry(irList[irAt], b.dataset.try)) toast('Este código não tem esse botão. Tente outro.'); });
+    $('#irNext').onclick = () => { irAt++; paintIr(); };
+    $('#irPrev').onclick = () => { irAt--; paintIr(); };
+    $('#irOk').onclick = () => { B.irUse(irList[irAt]); irList = []; paintIr(); toast('Pronto, infravermelho configurado'); };
+    $('#irCard').style.display = '';
+  }
+}
+
 // ---------- Touchpad (ponteiro da TV) ----------
 function setNav(n) {
-  B.setPref('nav', n);
-  $('#navKeys').style.display = n === 'pad' ? 'none' : '';
+  if (n !== 'wand') { B.setPref('nav', n); wandStop(); }          // a varinha nunca liga sozinha ao abrir o app
+  $('#navKeys').style.display = n === 'keys' ? '' : 'none';
   $('#navPad').style.display = n === 'pad' ? '' : 'none';
+  $('#navWand').style.display = n === 'wand' ? '' : 'none';
   document.querySelectorAll('#navTabs button').forEach(x => x.classList.toggle('on', x.dataset.nav === n));
 }
-document.querySelectorAll('#navTabs button').forEach(x => x.onclick = () => setNav(x.dataset.nav));
+document.querySelectorAll('#navTabs button').forEach(x => x.onclick = () => { setNav(x.dataset.nav); if (x.dataset.nav === 'wand') wandStart(); });
 setNav(B.getPref('nav') || 'keys');
 (function () {
   const pad = $('#pad'), dot = $('#padDot');
@@ -344,7 +547,7 @@ setNav(B.getPref('nav') || 'keys');
   const schedule = () => { if (!raf) raf = requestAnimationFrame(flush); };
   function showDot(e) { const r = pad.getBoundingClientRect(); dot.style.left = (e.clientX - r.left) + 'px'; dot.style.top = (e.clientY - r.top) + 'px'; dot.style.display = 'block'; }
   pad.addEventListener('pointerdown', e => {
-    if (!useWifi()) { if (!warned) toast('O touchpad funciona só pelo Wi-Fi'); warned = true; return; }
+    if (!useWifi() || !isLg()) { if (!warned) toast('O touchpad funciona só em TVs LG, pelo Wi-Fi'); warned = true; return; }
     warned = false;
     pad.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -377,9 +580,12 @@ setNav(B.getPref('nav') || 'keys');
 if (!hasIr) { $('#mode').style.display = 'none'; $('#irHint').style.display = 'none'; mode = 'wifi'; }
 $('#ip').value = B.savedIp();
 setMode(mode);
+if (!canFind) $('#wifiHint').textContent = 'No navegador, o controle funciona só com TVs LG, pelo Wi-Fi: digite o IP da TV (Configurações → Geral → Rede → Wi-Fi → Configurações avançadas) e aceite o pedido na tela. Para outras marcas, use o app Android.';
 if (canFind && !B.savedIp()) findTv(true);
 if (B.connected()) tvStatus = 'connected';
 paintStatus();
+// A TV pode ter respondido (ou pedido o código) antes de a tela abrir.
+if (B.lastState) { const [s, d] = JSON.parse(B.lastState()); if (s) window.tvState(s, d); }
 </script>
 </body>
 </html>
