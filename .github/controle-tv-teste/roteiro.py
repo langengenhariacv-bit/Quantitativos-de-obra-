@@ -26,16 +26,17 @@ def roda(marca, comando, extra=''):
     adb('emu', 'sensor', 'set', 'gyroscope', '0:0:0'); adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'); time.sleep(9)
     if marca == 'google':
         codigo = open('/tmp/codigo').read() if os.path.exists('/tmp/codigo') else ''
+        open('/tmp/google-codigo.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
         confere('TV mostra o código', bool(codigo)); adb('shell', 'input', 'text', codigo.upper()); adb('shell', 'input', 'keyevent', '66'); time.sleep(5)
         adb('shell', 'input', 'keyevent', '111'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'); time.sleep(7)
         confere('reabre já pareado', 'GOOGLE ativo' in ler())
-    x = tela(); confere('conectado na tela', 'Wi-Fi' in re.findall(r'text="(Wi-Fi[^"]*|desconectado|conectando[^"]*|digite[^"]*|aceite[^"]*)"', x).__str__())
-    antes = ler(); toca('▲'); time.sleep(1.5); confere('seta para cima', re.search(r'UP', ler()[len(antes):]) is not None)
+    x = tela(); confere('conectado na tela', re.search(r'text="Wi-Fi( · [A-Z][^"]*)?"', x) is not None)
+    antes = ler(); toca('▲'); time.sleep(1.5); confere('seta para cima', re.search(r'UP|Up', ler()[len(antes):]) is not None)
     antes = ler(); toca('Varinha'); time.sleep(1.5); adb('emu', 'sensor', 'set', 'gyroscope', '0:-1:0'); time.sleep(2); adb('emu', 'sensor', 'set', 'gyroscope', '0:0:0'); time.sleep(1)
     novo = ler()[len(antes):]; confere('varinha para a direita', re.search(r'RIGHT|Right|dx:[1-9]', novo) is not None and not re.search(r'LEFT|Left|dx:-', novo))
     print('     ', novo.replace('\n', ' ; ')[:400])
     open(f'/tmp/{marca}.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
-    confere('app não fechou', bool(adb('shell', 'pidof', APP).strip())); tv.kill(); print('      TV:', ler().replace('\n', ' ; ')[:700])
+    confere('app não fechou', bool(adb('shell', 'pidof', APP).strip())); tv.kill(); print(adb('logcat', '-d', '-b', 'crash')[-3000:]); adb('logcat', '-b', 'crash', '-c'); print('      TV:', ler().replace('\n', ' ; ')[:700])
 py = [sys.executable, 'tvs.py']
 roda('google', py + ['google']); roda('samsung', py + ['samsung']); roda('roku', py + ['roku'])
 roda('lg', ['node', 'tv.js', 'nova'], "<string name='clientKey'>antiga</string>")
