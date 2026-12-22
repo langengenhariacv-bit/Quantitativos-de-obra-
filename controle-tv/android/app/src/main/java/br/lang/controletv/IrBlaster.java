@@ -1,80 +1,89 @@
 package br.lang.controletv;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.hardware.ConsumerIrManager;
 
-import java.util.HashMap;
-import java.util.Map;
+import org.json.JSONException;
+import org.json.JSONObject;
 
-/** Envia os códigos de controle remoto das TVs LG (protocolo NEC, endereço 0x04) pelo infravermelho. */
+/** Envia os códigos infravermelhos da marca escolhida (assets/ir.json) pelo emissor do celular. */
 final class IrBlaster {
 
-    private static final int FREQUENCY_HZ = 38000;
-    private static final int LG_ADDRESS = 0x04;
-    private static final Map<String, Integer> COMMANDS = new HashMap<>();
-
-    static {
-        COMMANDS.put("POWER", 0x08);
-        COMMANDS.put("VOLUMEUP", 0x02);
-        COMMANDS.put("VOLUMEDOWN", 0x03);
-        COMMANDS.put("CHANNELUP", 0x00);
-        COMMANDS.put("CHANNELDOWN", 0x01);
-        COMMANDS.put("MUTE", 0x09);
-        COMMANDS.put("UP", 0x40);
-        COMMANDS.put("DOWN", 0x41);
-        COMMANDS.put("LEFT", 0x07);
-        COMMANDS.put("RIGHT", 0x06);
-        COMMANDS.put("ENTER", 0x44);
-        COMMANDS.put("BACK", 0x28);
-        COMMANDS.put("HOME", 0x7C);
-        COMMANDS.put("MENU", 0x43);
-        COMMANDS.put("EXIT", 0x5B);
-        COMMANDS.put("INPUT", 0x0B);
-        COMMANDS.put("INFO", 0xAA);
-        COMMANDS.put("PLAY", 0xB0);
-        COMMANDS.put("PAUSE", 0xBA);
-        for (int i = 0; i <= 9; i++) {
-            COMMANDS.put(String.valueOf(i), 0x10 + i);
-        }
-    }
-
     private final ConsumerIrManager ir;
+    private final SharedPreferences prefs;
+    private final String table;
+    private JSONObject data;
+    private boolean toggle;
 
-    IrBlaster(Context context) {
-        ir = (ConsumerIrManager) context.getSystemService(Context.CONSUMER_IR_SERVICE);
+    IrBlaster(Context context, SharedPreferences prefs, String table) {
+        this.ir = (ConsumerIrManager) context.getSystemService(Context.CONSUMER_IR_SERVICE);
+        this.prefs = prefs;
+        this.table = table;
     }
 
     boolean available() {
         return ir != null && ir.hasIrEmitter();
     }
 
+    /** Marcas e a ordem de teste, para a tela montar a lista. */
+    synchronized String brands() {
+        try {
+            return new JSONObject().put("marcas", data().getJSONObject("marcas"))
+                    .put("todos", data().getJSONArray("todos")).toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    /** Conjunto de códigos em uso; sem escolha, o da LG. */
+    synchronized int current() {
+        int saved = prefs.getInt("irSet", -1);
+        return saved >= 0 ? saved : firstOf("LG");
+    }
+
+    boolean chosen() {
+        return prefs.getInt("irSet", -1) >= 0;
+    }
+
+    void use(int set) {
+        prefs.edit().putInt("irSet", set).apply();
+    }
+
+    synchronized int firstOf(String brand) {
+        try {
+            return data().getJSONObject("marcas").getJSONArray(brand).getInt(0);
+        } catch (JSONException e) {
+            return 0;
+        }
+    }
+
     boolean send(String name) {
-        Integer command = COMMANDS.get(name);
-        if (command == null || !available()) {
+        return send(current(), name);
+    }
+
+    synchronized boolean send(int set, String name) {
+        if (!available()) {
             return false;
         }
         try {
-            ir.transmit(FREQUENCY_HZ, nec(LG_ADDRESS, command));
+            String code = data().getJSONArray("conjuntos").getJSONObject(set).optString(name, "");
+            if (code.isEmpty()) {
+                return false;
+            }
+            toggle = !toggle;
+            IrCodec.Signal signal = IrCodec.encode(code, toggle);
+            ir.transmit(signal.hz, signal.pattern);
             return true;
-        } catch (RuntimeException e) {
+        } catch (JSONException | RuntimeException e) {
             return false;
         }
     }
 
-    /** Pulsos em microssegundos (liga/desliga alternados), bits do menos para o mais significativo. */
-    static int[] nec(int address, int command) {
-        int[] bytes = {address, ~address & 0xFF, command, ~command & 0xFF};
-        int[] pattern = new int[2 + 32 * 2 + 1];
-        int i = 0;
-        pattern[i++] = 9000;
-        pattern[i++] = 4500;
-        for (int b : bytes) {
-            for (int bit = 0; bit < 8; bit++) {
-                pattern[i++] = 560;
-                pattern[i++] = ((b >> bit) & 1) == 1 ? 1690 : 560;
-            }
+    private JSONObject data() throws JSONException {
+        if (data == null) {
+            data = new JSONObject(table);
         }
-        pattern[i] = 560;
-        return pattern;
+        return data;
     }
 }

@@ -172,6 +172,35 @@
     send('request', 'ptr_' + (++seq), POINTER_URI, null);
   }
 
+  const askMotion = typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission;
+  // O Safari do iPhone informa a gravidade com o sinal trocado em relação aos outros navegadores.
+  const gravitySign = askMotion ? -1 : 1;
+  let awake = null, motionOn = false;
+  function onMotion(e) {
+    const r = e.rotationRate, g = e.accelerationIncludingGravity;
+    if (!r || r.alpha === null || !g || !window.tvTurn) return;
+    const dt = Math.min(e.interval > 1 ? e.interval / 1000 : e.interval || 0.016, 0.1), k = dt * Math.PI / 180;
+    window.tvTurn(r.alpha * k, r.beta * k, r.gamma * k, g.x * gravitySign, g.y * gravitySign, g.z * gravitySign, dt);
+  }
+  async function gyro(on) {
+    if (!on) {
+      motionOn = false;
+      window.removeEventListener('devicemotion', onMotion);
+      if (awake) { awake.release().catch(() => {}); awake = null; }
+      return true;
+    }
+    if (askMotion) {
+      try { if (await DeviceMotionEvent.requestPermission() !== 'granted') return false; } catch (e) { return false; }
+    }
+    motionOn = true;
+    window.addEventListener('devicemotion', onMotion);
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (motionOn) awake = lock; else lock.release();
+    } catch (e) {}
+    return true;
+  }
+
   window.TV = {
     hasIr: () => false,
     ir: () => false,
@@ -192,6 +221,9 @@
     getPref: n => store.get('ui_' + n),
     setPref: (n, v) => store.set('ui_' + n, v),
     savedIp: () => store.get('lg_ip'),
+    // Varinha: o iPhone só libera o sensor depois de perguntar, em resposta a um toque.
+    hasGyro: () => 'ontouchstart' in window && 'DeviceMotionEvent' in window && window.isSecureContext,
+    gyro,
     vibrate() { if (navigator.vibrate) navigator.vibrate(12); }
   };
 
@@ -199,6 +231,7 @@
     if (store.get('lg_ip')) connect(store.get('lg_ip'));
   });
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden && window.tvPaused) window.tvPaused();
     if (!document.hidden && !registered && (!ws || ws.readyState > 1) && store.get('lg_ip')) connect(store.get('lg_ip'));
   });
 })();

@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -24,14 +25,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import java.util.List;
 
-/** Tela do controle (HTML em assets) ligada ao Wi-Fi da LG e ao infravermelho do celular. */
+/** Tela do controle (HTML em assets) ligada à TV pelo Wi-Fi e ao infravermelho e giroscópio do celular. */
 public class MainActivity extends Activity {
 
     private WebView web;
-    private LgTv tv;
+    private volatile TvDriver tv;
+    private volatile String brand;
     private IrBlaster ir;
+    private AirMouse air;
     private TvFinder finder;
     private SharedPreferences prefs;
     private Vibrator vibrator;
@@ -43,9 +46,10 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.parseColor("#111111"));
 
         prefs = getSharedPreferences("controle_tv", Context.MODE_PRIVATE);
-        ir = new IrBlaster(this);
+        ir = new IrBlaster(this, prefs, readAsset("ir.json"));
+        air = new AirMouse(this, turn -> web.evaluateJavascript("window.tvTurn && window.tvTurn(" + turn + ")", null));
         finder = new TvFinder(this);
-        tv = new LgTv(prefs, readAsset("pairing.json"), this::onTvState);
+        use(prefs.getString("brand", "lg"));
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
 
         web = new WebView(this);
@@ -78,10 +82,50 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        air.stop();
+        web.evaluateJavascript("window.tvPaused && window.tvPaused()", null);
+    }
+
+    @Override
     protected void onDestroy() {
+        air.stop();
         tv.close();
         web.destroy();
         super.onDestroy();
+    }
+
+    /** Troca o controle para o sistema da TV: lg, samsung, roku ou google. */
+    private synchronized void use(String name) {
+        if (tv != null && name.equals(brand)) {
+            return;
+        }
+        if (tv != null) {
+            tv.close();
+        }
+        brand = name;
+        final TvDriver[] self = new TvDriver[1];
+        TvDriver.Listener listener = (state, detail) -> {
+            if (self[0] == tv) {
+                onTvState(state, detail);
+            }
+        };
+        switch (name) {
+            case "samsung":
+                self[0] = new SamsungTv(prefs, listener);
+                break;
+            case "roku":
+                self[0] = new RokuTv(prefs, listener);
+                break;
+            case "google":
+                self[0] = new GoogleTv(prefs, listener);
+                break;
+            default:
+                self[0] = new LgTv(prefs, readAsset("pairing.json"), listener);
+                break;
+        }
+        tv = self[0];
     }
 
     private void onTvState(String state, String detail) {
@@ -89,19 +133,22 @@ public class MainActivity extends Activity {
                 + JSONObject.quote(state) + "," + JSONObject.quote(detail) + ")", null);
     }
 
-    private void onTvsFound(Map<String, String> tvs) {
+    private void onTvsFound(List<TvFinder.Found> tvs) {
         JSONArray list = new JSONArray();
-        for (Map.Entry<String, String> tv : tvs.entrySet()) {
-            JSONObject item = new JSONObject();
+        for (TvFinder.Found found : tvs) {
             try {
-                item.put("ip", tv.getKey());
-                item.put("name", tv.getValue());
+                list.put(new JSONObject().put("ip", found.ip).put("brand", found.brand).put("name", found.name));
             } catch (JSONException ignored) {
-                continue;
+                // Só textos: não há como falhar.
             }
-            list.put(item);
         }
         runOnUiThread(() -> web.evaluateJavascript("window.tvFound && window.tvFound(" + list + ")", null));
+    }
+
+    private void connectTo(String ip, String name) {
+        use(name);
+        prefs.edit().putString("brand", name).apply();
+        tv.connect(ip);
     }
 
     private String readAsset(String name) {
@@ -137,7 +184,37 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void connect(String ip) {
-            tv.connect(ip.trim());
+            final String address = ip.trim();
+            onUi("connecting", address);
+            new Thread(() -> connectTo(address, TvFinder.brandOf(address, brand)), "tv-brand").start();
+        }
+
+        @JavascriptInterface
+        public void connectTo(String ip, String name) {
+            MainActivity.this.connectTo(ip.trim(), name);
+        }
+
+        /** Volta para a TV salva, sem procurar de novo de que marca ela é. */
+        @JavascriptInterface
+        public void reconnect() {
+            tv.reconnectIfNeeded();
+        }
+
+        @JavascriptInterface
+        public String brand() {
+            return brand;
+        }
+
+        @JavascriptInterface
+        public void submitCode(String code) {
+            TvDriver current = tv;
+            if (current instanceof GoogleTv) {
+                ((GoogleTv) current).submitCode(code);
+            }
+        }
+
+        private void onUi(String state, String detail) {
+            runOnUiThread(() -> onTvState(state, detail));
         }
 
         @JavascriptInterface
@@ -148,11 +225,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void forget() {
             tv.forget();
+            prefs.edit().remove("brand").apply();
         }
 
         @JavascriptInterface
         public boolean request(String uri, String payload) {
-            return tv.request(uri, payload);
+            TvDriver current = tv;
+            return current instanceof LgTv && ((LgTv) current).request(uri, payload);
         }
 
         @JavascriptInterface
@@ -161,18 +240,75 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean app(String name) {
+            return tv.app(name);
+        }
+
+        @JavascriptInterface
+        public boolean text(String text) {
+            return tv.text(text);
+        }
+
+        @JavascriptInterface
+        public String irBrands() {
+            return ir.brands();
+        }
+
+        @JavascriptInterface
+        public int irSet() {
+            return ir.current();
+        }
+
+        @JavascriptInterface
+        public boolean irChosen() {
+            return ir.chosen();
+        }
+
+        @JavascriptInterface
+        public void irUse(int set) {
+            ir.use(set);
+        }
+
+        @JavascriptInterface
+        public boolean irTry(int set, String name) {
+            return ir.send(set, name);
+        }
+
+        @JavascriptInterface
+        public boolean hasGyro() {
+            return air.available();
+        }
+
+        /** Liga ou desliga a varinha; com ela ligada, a tela não apaga. */
+        @JavascriptInterface
+        public void gyro(boolean on) {
+            runOnUiThread(() -> {
+                if (on) {
+                    air.start();
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    air.stop();
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public boolean pointer(String raw) {
-            return tv.pointerSend(raw);
+            TvDriver current = tv;
+            return current instanceof LgTv && ((LgTv) current).pointerSend(raw);
         }
 
         @JavascriptInterface
         public boolean subscribe(String uri) {
-            return tv.ask(uri, true);
+            TvDriver current = tv;
+            return current instanceof LgTv && ((LgTv) current).ask(uri, true);
         }
 
         @JavascriptInterface
         public boolean query(String uri) {
-            return tv.ask(uri, false);
+            TvDriver current = tv;
+            return current instanceof LgTv && ((LgTv) current).ask(uri, false);
         }
 
         @JavascriptInterface

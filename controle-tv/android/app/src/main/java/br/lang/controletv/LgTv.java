@@ -29,11 +29,7 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 /** Cliente do protocolo SSAP das TVs LG webOS (pareamento, comandos e teclas do controle). */
-final class LgTv {
-
-    interface Listener {
-        void onState(String state, String detail);
-    }
+final class LgTv implements TvDriver {
 
     /** Certificados que as TVs LG apresentam na porta 3001 (intermediário e folha "LGE TV SSG"). */
     private static final Set<String> LG_FINGERPRINTS = new HashSet<>(Arrays.asList(
@@ -67,11 +63,13 @@ final class LgTv {
         this.http = buildClient();
     }
 
-    synchronized boolean isConnected() {
+    @Override
+    public synchronized boolean isConnected() {
         return registered;
     }
 
-    synchronized void connect(String address) {
+    @Override
+    public synchronized void connect(String address) {
         closeSockets();
         ip = address;
         prefs.edit().putString("ip", address).apply();
@@ -80,20 +78,23 @@ final class LgTv {
         open(gen, "wss://" + address + ":3001", true);
     }
 
-    synchronized void reconnectIfNeeded() {
+    @Override
+    public synchronized void reconnectIfNeeded() {
         String saved = prefs.getString("ip", "");
         if (socket == null && !saved.isEmpty()) {
             connect(saved);
         }
     }
 
-    synchronized void forget() {
+    @Override
+    public synchronized void forget() {
         closeSockets();
         prefs.edit().remove("ip").remove("clientKey").remove("certPin").remove("unsigned").apply();
         state("offline", "");
     }
 
-    synchronized void close() {
+    @Override
+    public synchronized void close() {
         closeSockets();
     }
 
@@ -113,8 +114,25 @@ final class LgTv {
         return true;
     }
 
-    synchronized boolean key(String name) {
+    @Override
+    public synchronized boolean key(String name) {
         return pointerSend("type:button\nname:" + name + "\n\n");
+    }
+
+    /** A tela abre os apps da LG direto pelo endereço ssap de cada um. */
+    @Override
+    public boolean app(String name) {
+        return false;
+    }
+
+    @Override
+    public boolean text(String text) {
+        try {
+            return request("ssap://com.webos.service.ime/insertText",
+                    new JSONObject().put("text", text).put("replace", 0).toString());
+        } catch (JSONException e) {
+            return false;
+        }
     }
 
     /** Envia uma mensagem crua pelo canal do ponteiro (teclas, mover, clicar, rolar). */
@@ -478,7 +496,7 @@ final class LgTv {
         }
     }
 
-    private static String sha256(X509Certificate cert) throws CertificateException {
+    static String sha256(X509Certificate cert) throws CertificateException {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
             StringBuilder hex = new StringBuilder();
