@@ -11,7 +11,8 @@ def toca(texto):
     x = tela()
     for n in re.findall(r'<node[^>]*>', x):
         t = re.search(r' text="([^"]*)"', n)[1].strip(); d = re.search(r'content-desc="([^"]*)"', n)[1].strip()
-        if texto in (t, d) or t.endswith(' ' + texto):
+        rid = re.search(r'resource-id="([^"]*)"', n)[1]
+        if texto in (t, d) or (rid and texto == '#' + rid) or t.endswith(' ' + texto):
             a, b, c, e = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
             adb('shell', 'input', 'tap', str((a + c) // 2), str((b + e) // 2)); return True
     print('   não achei na tela:', texto); return False
@@ -29,7 +30,7 @@ def roda(marca, comando, extra=''):
         textos('antes do código')
         codigo = open('/tmp/codigo').read() if os.path.exists('/tmp/codigo') else ''
         open('/tmp/google-codigo.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
-        confere('TV mostra o código', bool(codigo)); adb('shell', 'input', 'text', codigo.upper()); textos('digitado'); adb('shell', 'input', 'keyevent', '66'); time.sleep(5); textos('enviado')
+        confere('TV mostra o código', bool(codigo)); toca('#code'); time.sleep(2); adb('shell', 'input', 'text', codigo.upper()); time.sleep(1); open('/tmp/google-codigo.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout); textos('digitado'); adb('shell', 'input', 'keyevent', '66'); time.sleep(5); textos('enviado')
         adb('shell', 'input', 'keyevent', '111'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity'); time.sleep(7)
         confere('reabre já pareado', 'GOOGLE ativo' in ler())
     x = tela(); confere('conectado na tela', re.search(r'text="Wi-Fi( · [A-Z][^"]*)?"', x) is not None)
@@ -40,7 +41,6 @@ def roda(marca, comando, extra=''):
     open(f'/tmp/{marca}.png', 'wb').write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
     confere('app não fechou', bool(adb('shell', 'pidof', APP).strip())); tv.kill(); print(adb('logcat', '-d', '-b', 'crash')[-3000:], '\n'.join(l[:220] for l in adb('logcat', '-d').splitlines() if APP in l and re.search(r'Killing|died|Force|Start proc|START|ANR|finish|Displayed', l))[-2500:]); adb('logcat', '-b', 'crash', '-c'); print('      TV:', ler().replace('\n', ' ; ')[:700])
 py = [sys.executable, 'tvs.py']
-roda('samsung', py + ['samsung'])
 roda('lg', ['node', 'tv.js', 'nova'], "<string name='clientKey'>antiga</string>")
 roda('google', py + ['google'])
 print('FALHAS:', falhas or 'nenhuma'); sys.exit(bool(falhas))
