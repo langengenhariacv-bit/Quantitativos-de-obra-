@@ -15,8 +15,26 @@
 
   let ws = null, pointer = null, registered = false, registerSigned = true;
   let seq = 0, gen = 0, ip = '', pointerPending = false, pointerAskedAt = 0, pointerDenied = false, queued = [];
+  let osMajor = 0, registerSent = false, pointerFails = 0, retryT = 0, attempts = 0, asked = false, hiddenAt = 0;
+  const RETRY = [400, 1000, 2000, 4000, 8000, 15000];
+  const diary = [];
+  const log = t => { diary.push(new Date().toTimeString().slice(0, 8) + ' ' + t); if (diary.length > 80) diary.shift(); };
 
-  const emit = (state, detail) => { if (window.tvState) window.tvState(state, detail || ''); };
+  const paired = () => !!store.get('lg_ip') && store.get('lg_ip') === store.get('lg_paired') && !!store.get('lg_key');
+  function emit(state, detail) {
+    const quiet = attempts > 1;
+    if (state !== 'sub') log(state + ' ' + (state === 'connecting' || state === 'connected' ? '' : detail || ''));
+    if (state === 'connected') { attempts = 0; asked = false; clearTimeout(retryT); store.set('lg_paired', ip); }
+    if (state === 'prompt') asked = true;
+    if (state === 'offline' && !document.hidden && !asked && paired()) {
+      clearTimeout(retryT);
+      retryT = setTimeout(retryNow, RETRY[Math.min(attempts, RETRY.length - 1)]);
+      attempts++;
+    }
+    if (quiet && (state === 'connecting' || state === 'offline')) return;   // tentando de novo sem piscar a tela
+    if (window.tvState) window.tvState(state, detail || '');
+  }
+  function retryNow() { if (!document.hidden && !asked && !registered && paired()) connect(store.get('lg_ip')); }
 
   function send(type, id, uri, payload) {
     if (!ws || ws.readyState !== 1) return;
@@ -26,13 +44,27 @@
     ws.send(JSON.stringify(m));
   }
 
+  // Pergunta a versão antes de parear: no webOS 26 (versão interna 11) já começa pelo pareamento sem
+  // assinatura, para a TV perguntar uma vez só. Sem resposta, segue como antes.
+  function greet(g) {
+    send('hello', 'hello', null, {});
+    setTimeout(() => { if (g === gen) registerOnce(); }, 1500);
+  }
+  function registerOnce() {
+    if (registerSent || !ws) return;
+    register(!store.get('lg_unsigned') && !(osMajor >= 11 && !store.get('lg_key')));
+  }
+
   function register(signed) {
+    registerSent = true;
+    log('pareando ' + (signed ? 'com' : 'sem') + ' assinatura');
     const p = JSON.parse(JSON.stringify(pairingTemplate));
     if (!signed) {
       // TVs com firmware recente recusam o manifesto assinado antigo.
+      p.manifest.permissions.push(...p.manifest.signed.permissions);
       delete p.manifest.signed;
+      delete p.manifest.signatures;
       p.manifest.appVersion = '1.0';
-      p.manifest.permissions.push('CONTROL_INPUT_TEXT', 'CONTROL_MOUSE_AND_KEYBOARD');
     }
     const key = store.get('lg_key');
     if (key) p['client-key'] = key;
@@ -49,6 +81,8 @@
     registered = false;
     pointerPending = false;
     pointerDenied = false;
+    pointerFails = 0;
+    registerSent = false;
     queued = [];
   }
 
@@ -83,7 +117,7 @@
         if (g !== gen) { s.close(); return; }
         opened = true;
         clearTimeout(timer);
-        pairingReady.then(() => { if (g === gen) register(!store.get('lg_unsigned')); });
+        pairingReady.then(() => { if (g === gen) greet(g); });
       };
       s.onmessage = e => { if (g === gen) handle(e.data); };
       s.onclose = () => {
@@ -102,6 +136,7 @@
     let d;
     try { d = JSON.parse(text); } catch (e) { return; }
     const id = d.id || '', payload = d.payload || {};
+    if (id === 'hello') { osMajor = parseInt(payload.deviceOSReleaseVersion, 10) || 0; log('webOS ' + payload.deviceOSReleaseVersion); registerOnce(); return; }
     if (id.startsWith('reg_')) {
       if (d.type === 'registered') {
         if (payload['client-key']) store.set('lg_key', payload['client-key']);
@@ -123,6 +158,7 @@
       return;
     }
     if (id.startsWith('ptr_')) {
+      log(payload.socketPath ? 'canal das setas liberado' : 'canal das setas negado: ' + (d.error || ''));
       if (payload.socketPath) openPointer(payload.socketPath);
       else {
         pointerPending = false; queued = [];
@@ -144,11 +180,13 @@
       if (g !== gen) { s.close(); return; }
       pointer = s;
       pointerPending = false;
+      pointerFails = 0;
       queued.forEach(raw => s.send(raw));
       queued = [];
     };
     s.onclose = () => {
       if (pointer === s) pointer = null;
+      else if (g === gen && ++pointerFails >= 3) pointerDenied = true;
       if (g === gen) { pointerPending = false; queued = []; }
     };
   }
@@ -206,7 +244,7 @@
     ir: () => false,
     connected: () => registered,
     connect,
-    forget() { closeAll(); store.del('lg_ip'); store.del('lg_key'); store.del('lg_unsigned'); emit('offline', ''); },
+    forget() { closeAll(); store.del('lg_ip'); store.del('lg_key'); store.del('lg_unsigned'); store.del('lg_paired'); emit('offline', ''); },
     request(uri, payload) {
       if (!registered) return false;
       let p = null;
@@ -220,6 +258,12 @@
     query(uri) { if (!registered) return false; send('request', 'sub_' + (++seq), uri, null); return true; },
     getPref: n => store.get('ui_' + n),
     setPref: (n, v) => store.set('ui_' + n, v),
+    wake() { if (!registered && attempts > 0) { attempts = 0; clearTimeout(retryT); retryNow(); } },
+    shareDiagnostic(screen) {
+      const text = 'Controle TV web | ' + navigator.userAgent + '\n' + screen + '\n' + diary.join('\n');
+      if (navigator.share) navigator.share({ text }).catch(() => {});
+      else navigator.clipboard.writeText(text).then(() => alert('Diagnóstico copiado'));
+    },
     savedIp: () => store.get('lg_ip'),
     // Varinha: o iPhone só libera o sensor depois de perguntar, em resposta a um toque.
     hasGyro: () => 'ontouchstart' in window && 'DeviceMotionEvent' in window && window.isSecureContext,
@@ -231,7 +275,10 @@
     if (store.get('lg_ip')) connect(store.get('lg_ip'));
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && window.tvPaused) window.tvPaused();
-    if (!document.hidden && !registered && (!ws || ws.readyState > 1) && store.get('lg_ip')) connect(store.get('lg_ip'));
+    if (document.hidden) { hiddenAt = Date.now(); clearTimeout(retryT); if (window.tvPaused) window.tvPaused(); return; }
+    attempts = 0;
+    // Com o celular bloqueado, a conexão morre sem avisar; ao voltar, refaz.
+    if (hiddenAt && Date.now() - hiddenAt > 4000 && !asked && paired()) { connect(store.get('lg_ip')); return; }
+    if (!registered && (!ws || ws.readyState > 1) && store.get('lg_ip')) connect(store.get('lg_ip'));
   });
 })();

@@ -12,8 +12,12 @@ Controle remoto para TV, sem anúncios, que funciona de dois jeitos:
   | Google TV / Android TV | Sony, TCL, Philips, Semp, Xiaomi, Chromecast... | código de 6 letras e números |
 
 - **Varinha**: na aba Varinha, o giro do celular move o ponteiro da TV (LG). Nas outras
-  marcas e no infravermelho, cada 9 graus de giro valem uma seta. Toque = OK, segurar =
-  soltar o ponteiro para reposicionar a mão, arrastar = rolar.
+  marcas e no infravermelho, cada 9 graus de giro valem uma seta. Tem um botão OK grande;
+  segurar a área da varinha solta o ponteiro e arrastar rola a tela.
+- **Netflix e outros vídeos**: *Pular abertura* dá OK na opção que a TV mostra; *Ir ao final*
+  segura a seta para a direita até você tocar em *Assistir daqui*.
+- **Reconexão automática**: se a conexão cair, o app volta sozinho e envia o botão apertado
+  nesse meio-tempo. *Enviar diagnóstico*, no fim da tela, mostra o que aconteceu.
 - **Pelo Wi-Fi**: setas, volume, canais, mídia, atalhos de apps (Netflix, YouTube,
   Prime, Disney+, Globoplay), entradas e digitação de texto. Só na LG:
   - **Touchpad**: na aba 🖱 Touchpad, arraste o dedo para mover o ponteiro da TV,

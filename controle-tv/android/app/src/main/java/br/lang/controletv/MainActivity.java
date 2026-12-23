@@ -2,11 +2,15 @@ package br.lang.controletv;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.WindowInsets;
@@ -39,6 +43,17 @@ public class MainActivity extends Activity {
     private AirMouse air;
     private TvFinder finder;
     private SharedPreferences prefs;
+    /** Espera entre as tentativas de reconexão, em milissegundos. */
+    private static final int[] RETRY_MS = {400, 1000, 2000, 4000, 8000, 15000};
+    /** Fora da tela por mais que isso, a conexão costuma estar morta mesmo parecendo aberta. */
+    private static final long STALE_MS = 4000;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable retry = this::retryNow;
+    private boolean foreground;
+    private boolean asked;
+    private long pausedAt;
+    private int attempts;
+    private boolean searched;
     private Vibrator vibrator;
 
     @Override
@@ -80,12 +95,38 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        tv.reconnectIfNeeded();
+        foreground = true;
+        attempts = 0;
+        searched = false;
+        boolean stale = pausedAt != 0 && SystemClock.elapsedRealtime() - pausedAt > STALE_MS;
+        if (stale && !asked && paired()) {
+            Diary.add("voltou para a tela: reconectando");
+            tv.connect(prefs.getString("ip", ""));
+        } else {
+            tv.reconnectIfNeeded();
+        }
+    }
+
+    /** Já conectou nesta TV antes, então reconectar não faz a TV perguntar nada. */
+    private boolean paired() {
+        String ip = prefs.getString("ip", "");
+        return !ip.isEmpty() && ip.equals(prefs.getString("pairedIp", ""))
+                && (!"lg".equals(brand) || !prefs.getString("clientKey", "").isEmpty())
+                && (!"google".equals(brand) || !prefs.getString("googlePin", "").isEmpty());
+    }
+
+    private void retryNow() {
+        if (foreground && !asked && !tv.isConnected() && paired()) {
+            tv.connect(prefs.getString("ip", ""));
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        foreground = false;
+        pausedAt = SystemClock.elapsedRealtime();
+        ui.removeCallbacks(retry);
         air.stop();
         web.evaluateJavascript("window.tvPaused && window.tvPaused()", null);
     }
@@ -131,11 +172,62 @@ public class MainActivity extends Activity {
     }
 
     private void onTvState(String state, String detail) {
+        boolean quiet = attempts > 1;
+        if (!"sub".equals(state)) {
+            Diary.add(brand + ": " + state + ("connecting".equals(state) || "connected".equals(state) ? "" : " " + detail));
+        }
+        switch (state) {
+            case "connected":
+                attempts = 0;
+                asked = false;
+                ui.removeCallbacks(retry);
+                prefs.edit().putString("pairedIp", detail).apply();
+                break;
+            case "prompt":
+            case "code":
+                asked = true;
+                break;
+            case "offline":
+                if (foreground && !asked && paired()) {
+                    ui.removeCallbacks(retry);
+                    ui.postDelayed(retry, RETRY_MS[Math.min(attempts, RETRY_MS.length - 1)]);
+                    attempts++;
+                    if (attempts == 4 && !searched && !"samsung".equals(brand)) {
+                        searched = true;
+                        finder.search(this::followTv);
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        if (quiet && ("connecting".equals(state) || "offline".equals(state))) {
+            return; // tentando de novo em segundo plano: não fica piscando na tela
+        }
         if (!"sub".equals(state) && !"error".equals(state) && !"limited".equals(state) && !"repair".equals(state)) {
             lastState = new JSONArray().put(state).put(detail).toString();
         }
         web.evaluateJavascript("window.tvState && window.tvState("
                 + JSONObject.quote(state) + "," + JSONObject.quote(detail) + ")", null);
+    }
+
+    /** O roteador pode ter trocado o endereço da TV; se só há uma do mesmo sistema, é ela. */
+    private void followTv(List<TvFinder.Found> tvs) {
+        runOnUiThread(() -> {
+            String ip = null;
+            int same = 0;
+            for (TvFinder.Found found : tvs) {
+                if (found.brand.equals(brand)) {
+                    same++;
+                    ip = found.ip;
+                }
+            }
+            if (same == 1 && foreground && !asked && !tv.isConnected() && !ip.equals(prefs.getString("ip", ""))) {
+                Diary.add("a TV mudou de endereço");
+                prefs.edit().putString("pairedIp", ip).apply();
+                tv.connect(ip);
+            }
+        });
     }
 
     private void onTvsFound(List<TvFinder.Found> tvs) {
@@ -199,10 +291,30 @@ public class MainActivity extends Activity {
             MainActivity.this.connectTo(ip.trim(), name);
         }
 
-        /** Volta para a TV salva, sem procurar de novo de que marca ela é. */
+        /** Apertaram um botão sem conexão: tenta já, em vez de esperar a próxima tentativa. */
         @JavascriptInterface
-        public void reconnect() {
-            tv.reconnectIfNeeded();
+        public void wake() {
+            runOnUiThread(() -> {
+                if (!tv.isConnected() && attempts > 0) {
+                    attempts = 0;
+                    ui.removeCallbacks(retry);
+                    retryNow();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hold(String name, boolean down) {
+            return tv.hold(name, down);
+        }
+
+        /** Abre o compartilhamento do Android com o registro da conexão. */
+        @JavascriptInterface
+        public void shareDiagnostic(String screen) {
+            String text = "Controle TV " + BuildConfig.VERSION_NAME + " | " + Build.MANUFACTURER + " " + Build.MODEL
+                    + " | Android " + Build.VERSION.RELEASE + "\n" + screen + "\n" + Diary.text();
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(send, "Enviar diagnóstico"));
         }
 
         @JavascriptInterface
@@ -235,7 +347,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void forget() {
             tv.forget();
-            prefs.edit().remove("brand").apply();
+            prefs.edit().remove("brand").remove("pairedIp").apply();
         }
 
         @JavascriptInterface

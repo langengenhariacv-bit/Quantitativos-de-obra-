@@ -25,5 +25,10 @@ interface TvDriver {
     /** Abre um app pelo nome curto: netflix, youtube, prime, disney, globoplay. */
     boolean app(String name);
 
+    /** Segura ou solta uma tecla. Devolve false se a TV só aceita toques curtos. */
+    default boolean hold(String name, boolean down) {
+        return false;
+    }
+
     boolean text(String text);
 }

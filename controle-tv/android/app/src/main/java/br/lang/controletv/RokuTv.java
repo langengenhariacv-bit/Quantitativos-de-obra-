@@ -118,6 +118,16 @@ final class RokuTv implements TvDriver {
     }
 
     @Override
+    public boolean hold(String name, boolean down) {
+        String key = KEYS.get(name);
+        if (!ready || key == null) {
+            return false;
+        }
+        io.execute(() -> press(down ? "keydown/" : "keyup/", key));
+        return true;
+    }
+
+    @Override
     public boolean app(String name) {
         String wanted = APPS.get(name);
         if (!ready || wanted == null) {
@@ -153,8 +163,12 @@ final class RokuTv implements TvDriver {
     }
 
     private void press(String key) {
+        press("keypress/", key);
+    }
+
+    private void press(String how, String key) {
         int gen = generation;
-        Http.Reply reply = Http.call("POST", base() + "keypress/" + key);
+        Http.Reply reply = Http.call("POST", base() + how + key);
         if (gen != generation || reply.ok()) {
             return;
         }

@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -17,6 +18,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -52,6 +55,10 @@ final class LgTv implements TvDriver {
     private boolean pointerPending;
     private long pointerAskedAt;
     private boolean pointerDenied;
+    private int pointerFails;
+    private int rejections;
+    private int osMajor;
+    private boolean registerSent;
     private int generation;
     private int seq;
     private String ip;
@@ -90,6 +97,7 @@ final class LgTv implements TvDriver {
     public synchronized void forget() {
         closeSockets();
         prefs.edit().remove("ip").remove("clientKey").remove("certPin").remove("unsigned").apply();
+        rejections = 0;
         state("offline", "");
     }
 
@@ -204,6 +212,8 @@ final class LgTv implements TvDriver {
         registered = false;
         pointerPending = false;
         pointerDenied = false;
+        pointerFails = 0;
+        registerSent = false;
         queuedKeys.clear();
     }
 
@@ -219,7 +229,8 @@ final class LgTv implements TvDriver {
                         return;
                     }
                     opened = true;
-                    register(!prefs.getBoolean("unsigned", false));
+                    Diary.add(secure ? "LG: porta 3001 aberta" : "LG: porta 3000 aberta");
+                    greet(gen);
                 }
             }
 
@@ -271,15 +282,45 @@ final class LgTv implements TvDriver {
         state("offline", detail == null ? "" : detail);
     }
 
+    /** Pergunta a versão do sistema antes de parear; se a TV não disser, segue sem ela. */
+    private void greet(final int gen) {
+        send("hello", "hello", null, new JSONObject());
+        send("request", "info_" + (++seq), "ssap://system/getSystemInfo", null);
+        main.postDelayed(() -> {
+            synchronized (LgTv.this) {
+                if (gen == generation) {
+                    registerOnce();
+                }
+            }
+        }, 1500);
+    }
+
+    private void registerOnce() {
+        if (registerSent || socket == null) {
+            return;
+        }
+        // No webOS 26 (versão interna 11) o pareamento assinado não dá acesso às setas. Já começa pelo
+        // outro, para a TV perguntar uma vez só.
+        boolean newTv = osMajor >= 11 && prefs.getString("clientKey", null) == null;
+        register(!prefs.getBoolean("unsigned", false) && !newTv);
+    }
+
     private void register(boolean signed) {
+        registerSent = true;
+        Diary.add("LG: pareando " + (signed ? "com" : "sem") + " assinatura, "
+                + (prefs.getString("clientKey", null) == null ? "primeira vez" : "já conhecida"));
         try {
             JSONObject pairing = new JSONObject(pairingJson);
             if (!signed) {
                 // TVs com firmware recente recusam o manifesto assinado antigo.
                 JSONObject manifest = pairing.getJSONObject("manifest");
+                JSONArray extra = manifest.getJSONObject("signed").getJSONArray("permissions");
+                for (int i = 0; i < extra.length(); i++) {
+                    manifest.getJSONArray("permissions").put(extra.getString(i));
+                }
                 manifest.remove("signed");
+                manifest.remove("signatures");
                 manifest.put("appVersion", "1.0");
-                manifest.getJSONArray("permissions").put("CONTROL_INPUT_TEXT").put("CONTROL_MOUSE_AND_KEYBOARD");
             }
             String key = prefs.getString("clientKey", null);
             if (key != null) {
@@ -306,6 +347,20 @@ final class LgTv implements TvDriver {
         String id = message.optString("id");
         JSONObject payload = message.optJSONObject("payload");
 
+        if ("hello".equals(id)) {
+            String version = payload == null ? "" : payload.optString("deviceOSReleaseVersion", "");
+            Diary.add("LG: webOS " + version);
+            Matcher m = Pattern.compile("^(\\d+)").matcher(version);
+            osMajor = m.find() ? Integer.parseInt(m.group(1)) : 0;
+            registerOnce();
+            return;
+        }
+
+        if (id.startsWith("info_")) {
+            Diary.add("LG: modelo " + (payload == null ? "?" : payload.optString("modelName", "?")));
+            return;
+        }
+
         if (id.startsWith("reg_")) {
             if ("registered".equals(type)) {
                 String key = payload == null ? "" : payload.optString("client-key", "");
@@ -313,6 +368,7 @@ final class LgTv implements TvDriver {
                     prefs.edit().putString("clientKey", key).apply();
                 }
                 registered = true;
+                rejections = 0;
                 state("connected", ip);
                 askPointer(); // já deixa o canal das setas pronto
             } else if ("response".equals(type) && payload != null
@@ -320,9 +376,18 @@ final class LgTv implements TvDriver {
                 state("prompt", "");
             } else if ("error".equals(type)) {
                 String error = message.optString("error");
+                Diary.add("LG: pareamento recusado: " + error);
                 if (registerSigned && error.toLowerCase().contains("blacklisted")) {
                     register(false);
+                } else if (prefs.getString("clientKey", null) != null && ++rejections < 4) {
+                    // TV já pareada recusa enquanto termina de ligar; a próxima tentativa costuma passar.
+                    closeSockets();
+                    state("offline", error);
                 } else {
+                    if (rejections >= 4) {
+                        prefs.edit().remove("clientKey").apply(); // chave vencida: a próxima tentativa pergunta na TV
+                        rejections = 0;
+                    }
                     state("refused", error);
                 }
             }
@@ -346,6 +411,7 @@ final class LgTv implements TvDriver {
 
         if (id.startsWith("ptr_")) {
             String path = payload == null ? "" : payload.optString("socketPath", "");
+            Diary.add(path.isEmpty() ? "LG: canal das setas negado: " + failure : "LG: canal das setas liberado");
             if (!path.isEmpty()) {
                 openPointer(path);
             } else {
@@ -375,6 +441,8 @@ final class LgTv implements TvDriver {
                     }
                     pointer = ws;
                     pointerPending = false;
+                    pointerFails = 0;
+                    Diary.add("LG: canal das setas aberto");
                     for (String raw : queuedKeys) {
                         ws.send(raw);
                     }
@@ -395,6 +463,10 @@ final class LgTv implements TvDriver {
                         return;
                     }
                     if (gen == generation) {
+                        Diary.add("LG: canal das setas caiu: " + t.getMessage());
+                        if (!opened && ++pointerFails >= 3) {
+                            pointerDenied = true; // desiste do Wi-Fi para as setas até a próxima conexão
+                        }
                         pointerPending = false;
                         queuedKeys.clear();
                     }
