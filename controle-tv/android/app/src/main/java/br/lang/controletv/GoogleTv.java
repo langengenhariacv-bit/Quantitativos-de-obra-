@@ -141,6 +141,12 @@ final class GoogleTv implements TvDriver {
     }
 
     @Override
+    public boolean hold(String name, boolean down) {
+        Integer code = KEYS.get(name);
+        return code != null && send(new Pb().msg(10, new Pb().num(1, code).num(2, down ? 1 : 2)));
+    }
+
+    @Override
     public boolean app(String name) {
         String link = APPS.get(name);
         return link != null && send(new Pb().msg(90, new Pb().str(1, link)));

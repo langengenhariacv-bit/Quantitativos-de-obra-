@@ -120,6 +120,8 @@ def main(raiz, saida):
     for marca in PRIMEIRO:
         ordem += [i for i in marcas.get(marca, [])[:2] if i not in ordem]
     ordem += [i for i in sorted(range(len(conjuntos)), key=lambda i: -uso[i]) if i not in ordem]
+    # O controle da LG tem dois botões de menu; este é o de configurações, igual ao da tela.
+    conjuntos[marcas['LG'][0]]['MENU'] = 'NEC:4:43'
     dados = {'marcas': dict(sorted(marcas.items(), key=lambda m: m[0].lower())), 'todos': ordem, 'conjuntos': conjuntos}
     json.dump(dados, open(saida, 'w'), separators=(',', ':'), ensure_ascii=False)
     print(len(marcas), 'marcas,', len(conjuntos), 'conjuntos')

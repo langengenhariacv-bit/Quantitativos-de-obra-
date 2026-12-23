@@ -62,7 +62,7 @@ button.on{background:var(--txt);color:#111}
 #volBar::-moz-range-progress{height:8px;border-radius:8px;background:var(--txt)}
 #volBar::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:#fff;border:0}
 #volBar:disabled{opacity:.35}
-#wand{position:relative;height:250px;border-radius:16px;background:var(--btn);touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 20px;border:2px solid transparent;transition:border-color .2s}
+#wand{position:relative;height:200px;border-radius:16px;background:var(--btn);touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 20px;border:2px solid transparent;transition:border-color .2s}
 #wand.live{border-color:var(--ok)}
 #wand.press{background:#38383c}
 #wandIcon{height:56px;transition:transform .08s linear}
@@ -75,7 +75,14 @@ button.on{background:var(--txt);color:#111}
 #wand>*{pointer-events:none}
 select{width:100%;background:var(--btn);border:0;border-radius:12px;color:var(--txt);padding:12px;font-size:16px}
 .go{background:var(--ok);color:#06240f}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90%;text-align:center}
+#wandOk{width:100%;height:76px;margin-top:10px;font-size:24px;background:var(--txt);color:#111;touch-action:none}
+#wandOk:active{background:#cfcfd4}
+#wandOk[disabled]{opacity:.35}
+#ff{position:fixed;left:0;right:0;bottom:0;background:#000d;backdrop-filter:blur(6px);padding:18px 16px calc(22px + env(safe-area-inset-bottom));display:none;z-index:5;text-align:center}
+#ff p{margin:0 0 12px;font-size:15px;line-height:1.45}
+#ff .row{max-width:420px;margin:0 auto}
+#ff button{padding:20px 6px;font-size:16px}
+#toast{z-index:6;position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90%;text-align:center}
 #toast.show{opacity:1}
 </style>
 </head>
@@ -103,12 +110,19 @@ select{width:100%;background:var(--btn);border:0;border-radius:12px;color:var(--
   </div>
   <div id="navWand" style="display:none">
     <div id="wand" role="button" aria-label="Varinha: toque para clicar"><div id="wandIcon"><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20 13 11" stroke-width="3"/><path d="M17 3v4M15 5h4M20 10v3M18.5 11.5h3M10 3v3M8.5 4.5h3"/></svg></div><div id="wandState">Varinha desligada</div><div id="wandHint">Toque para ligar.</div></div>
+    <button id="wandOk">OK</button>
     <div class="seg" id="wandSpeed"><button data-gain="28">Lenta</button><button data-gain="45">Normal</button><button data-gain="70">Rápida</button></div>
     <div class="row" style="margin-top:6px"><button id="wandOff" class="ghost">Desligar</button><button id="wandFlip" class="ghost">⇄ Inverter direção</button></div>
   </div>
   <div class="grid3" style="margin-top:10px">
     <button data-k="BACK">↩ Voltar</button><button data-k="MENU">⚙ Menu</button><button data-k="EXIT">✕ Sair</button>
   </div>
+</section>
+
+<section class="card">
+  <h2>Netflix e outros vídeos</h2>
+  <div class="row"><button id="skip"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-3px" aria-hidden="true"><path d="M3 5v14l9-7zM12 5v14l9-7z"/></svg> Pular abertura</button><button id="ffGo"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-3px" aria-hidden="true"><path d="M3 5v14l8-7zM11 5v14l8-7zM19 5h2.5v14H19z"/></svg> Ir ao final</button></div>
+  <p class="hint" style="margin:10px 0 0">Toque em <b>Pular abertura</b> quando essa opção aparecer na TV; sem ela, o botão pausa o vídeo.</p>
 </section>
 
 <section class="card">
@@ -177,7 +191,14 @@ select{width:100%;background:var(--btn);border:0;border-radius:12px;color:var(--
     <div class="row" style="margin-top:10px"><button id="irOk" class="go">Funcionou, usar este</button></div>
   </div>
 </section>
+
+<section class="card">
+  <h2>Algo não funciona?</h2>
+  <p class="hint">Use o botão com problema e depois envie o diagnóstico. Ele mostra por onde o comando saiu e o que a TV respondeu.</p>
+  <button id="diag" style="width:100%">Enviar diagnóstico</button>
+</section>
 </main>
+<div id="ff"><p><b>Avançando o vídeo…</b><br>Acompanhe a barra na TV e toque quando chegar aonde quer.</p><div class="row"><button id="ffStop" class="go">▶ Assistir daqui</button><button id="ffCancel">Cancelar</button></div></div>
 <div id="toast"></div>
 
 <script src="tv-web.js"></script>
@@ -233,7 +254,7 @@ window.tvState = (state, detail) => {
   } else if (state !== 'offline') cert.style.display = 'none';
   if (state === 'prompt') toast('Confirme o pedido de conexão na TV');
   if (state === 'refused') toast('A TV recusou a conexão');
-  if (state === 'connected') { pointerOk = true; suggestIr(); paintWand(); }
+  if (state === 'connected') { pointerOk = true; suggestIr(); paintWand(); if (pend) { const p = pend; pend = null; act(p, true); } }
   if (state === 'connected' && isLg() && B.subscribe) { B.subscribe('ssap://audio/getVolume'); queryVol(); }
   if (state !== 'connected') vol = null;
   paintStatus();
@@ -276,8 +297,29 @@ function actOther(b, name) {
   return !!name && B.key(name);
 }
 
-function act(b) {
+// Apertou enquanto a conexão volta: guarda o botão e manda assim que a TV responder.
+let pend = null, pendT;
+function waitWifi(b) {
+  if (mode === 'ir' || !B.wake || B.connected() || !B.savedIp()) return false;
+  B.wake();
+  if (tvStatus !== 'connecting' && canIr()) return false;
+  pend = b; clearTimeout(pendT);
+  pendT = setTimeout(() => { if (pend) { const p = pend; pend = null; act(p, true); } }, canIr() ? 900 : 2500);
+  if (!canIr()) toast('Reconectando à TV…');
+  return true;
+}
+let irWarn = 0;
+function warnIr() {
+  if (mode !== 'auto' || !B.savedIp() || Date.now() - irWarn < 20000) return;
+  irWarn = Date.now();
+  toast('Enviando pelo infravermelho: aponte o celular para a TV', 3500);
+}
+const route = [];                            // últimos comandos, para o diagnóstico
+function note(name, how) { route.push(name + '→' + how); if (route.length > 30) route.shift(); }
+
+function act(b, now) {
   B.vibrate();
+  if (!now && b.id !== 'power' && waitWifi(b)) return;
   const k = b.dataset.k, u = b.dataset.u, app = b.dataset.app, irName = b.dataset.ir || k;
   if (b.id === 'power') {
     if (useWifi()) { if (isLg()) B.request('ssap://system/turnOff', ''); else B.key('POWER'); return; }
@@ -289,11 +331,11 @@ function act(b) {
     toast('Sem conexão com a TV'); return;
   }
   if (useWifi() && !isLg()) {
-    if (actOther(b, irName)) return;
+    if (actOther(b, irName)) { note(irName || b.dataset.a, 'wifi'); return; }
     if (!canIr()) { toast('Esta TV não tem esse botão'); return; }
   } else if (useWifi()) {
     if (k) {
-      if (B.key(k)) return;
+      if (B.key(k)) { note(k, 'wifi'); return; }
       // A TV negou as teclas pelo Wi-Fi: usa o infravermelho, se houver.
       if (!canIr()) { toast('A TV não liberou as setas pelo Wi-Fi'); return; }
     }
@@ -302,7 +344,12 @@ function act(b) {
     if (app) { B.request('ssap://system.launcher/launch', JSON.stringify({ id: app })); return; }
     if (u) { B.request(u, ''); return; }
   }
-  if (irName && canIr()) { if (!B.ir(irName)) toast('O código infravermelho desta marca não tem esse botão'); return; }
+  if (irName && canIr()) {
+    const ok = B.ir(irName); note(irName, ok ? 'infravermelho' : 'sem código');
+    if (ok) warnIr(); else toast('O código infravermelho desta marca não tem esse botão');
+    return;
+  }
+  note(irName || b.dataset.a || '?', 'sem conexão');
   toast(app ? 'Apps só abrem pelo Wi-Fi' : 'Sem conexão com a TV');
 }
 
@@ -378,15 +425,16 @@ document.querySelectorAll('#mode button').forEach(x => x.onclick = () => setMode
 
 // ---------- Varinha: o giro do celular move o ponteiro (LG) ou anda com as setas (outras) ----------
 const wand = { on: false, held: false, gain: +B.getPref('wandGain') || 45, flip: B.getPref('wandFlip') === '1' ? -1 : 1,
-  x: 0, y: 0, s: 0, ax: 0, ay: 0, last: 0, tilt: 0 };
+  x: 0, y: 0, s: 0, ax: 0, ay: 0, last: 0, tilt: 0, moved: 0 };
 let pointerOk = true;                       // vira false quando a LG recusa o ponteiro
 const STEP = 9;                             // graus de giro para cada seta
 const wandPointer = () => useWifi() && isLg() && pointerOk;
 const canWand = () => (B.hasGyro ? B.hasGyro() : false);
 
 function wandKey(name) {
-  if (useWifi() && B.key(name)) return true;
-  return canIr() && B.ir(name);
+  if (useWifi() && B.key(name)) { note(name, 'wifi'); return true; }
+  const ok = canIr() && B.ir(name); note(name, ok ? 'infravermelho' : 'sem conexão');
+  return ok;
 }
 function wandSend(raw) {
   if (B.pointer(raw)) return true;
@@ -414,7 +462,7 @@ window.tvTurn = (gx, gy, gz, ux, uy, uz, dt) => {
   if (wandPointer()) {
     wand.x += yaw * wand.gain * k; wand.y += pitch * wand.gain * k;
     const dx = Math.trunc(wand.x), dy = Math.trunc(wand.y);
-    if (dx || dy) { wand.x -= dx; wand.y -= dy; wandSend('type:move\ndx:' + dx + '\ndy:' + dy + '\ndown:0\n\n'); }
+    if (dx || dy) { wand.x -= dx; wand.y -= dy; wand.moved = performance.now(); wandSend('type:move\ndx:' + dx + '\ndy:' + dy + '\ndown:0\n\n'); }
     return;
   }
   wand.ax += yaw * Math.min(k, 1) * wand.gain / 45; wand.ay += pitch * Math.min(k, 1) * wand.gain / 45;
@@ -429,7 +477,8 @@ window.tvTurn = (gx, gy, gz, ux, uy, uz, dt) => {
 function paintWand() {
   $('#wand').classList.toggle('live', wand.on);
   $('#wandState').textContent = !wand.on ? 'Varinha desligada' : wandPointer() ? 'Aponte para a TV' : 'Gire para andar pelo menu';
-  $('#wandHint').innerHTML = !wand.on ? 'Toque para ligar.' : 'Toque rápido = OK<br>Segure = solta o ponteiro para reposicionar a mão<br>Arraste para cima ou para baixo = rolar';
+  $('#wandHint').innerHTML = !wand.on ? 'Toque para ligar.' : 'Segure aqui = solta o ponteiro para reposicionar a mão<br>Arraste para cima ou para baixo = rolar';
+  $('#wandOk').disabled = !wand.on;
   $('#wandOff').style.visibility = wand.on ? '' : 'hidden';
   document.querySelectorAll('#wandSpeed button').forEach(x => x.classList.toggle('on', +x.dataset.gain === wand.gain));
   $('#wandFlip').classList.toggle('on', wand.flip < 0);
@@ -446,7 +495,20 @@ function wandStop() {
   $('#wandIcon').style.transform = '';
   paintWand();
 }
-window.tvPaused = wandStop;
+// OK da varinha. Com o ponteiro à vista é um clique onde ele está; se a TV já o escondeu, é o OK normal.
+function wandOk() {
+  B.vibrate();
+  if (wandPointer() && performance.now() - wand.moved < 4000 && wandSend('type:click\n\n')) { note('OK', 'clique'); return; }
+  wandKey('ENTER');
+}
+(function () {
+  // O ponteiro congela assim que o dedo encosta, para o clique não escorregar.
+  const b = $('#wandOk'); let t;
+  b.addEventListener('pointerdown', e => { if (b.disabled) return; b.setPointerCapture(e.pointerId); clearTimeout(t); wand.held = true; wandOk(); });
+  const free = () => { clearTimeout(t); t = setTimeout(() => { wand.held = false; wand.x = wand.y = wand.ax = wand.ay = 0; }, 150); };
+  b.addEventListener('pointerup', free); b.addEventListener('pointercancel', free);
+})();
+window.tvPaused = () => { wandStop(); ffEnd(''); };
 (function () {
   const el = $('#wand');
   let id = null, y0 = 0, y = 0, t0 = 0, rolled = false, started = false;
@@ -473,8 +535,7 @@ window.tvPaused = wandStop;
     const quick = !rolled && performance.now() - t0 < 350;
     if (e.type === 'pointercancel' || !quick) return;
     if (!started) { wandStart(); return; }
-    B.vibrate();
-    if (!wandPointer() || !wandSend('type:click\n\n')) wandKey('ENTER');
+    wandOk();
   }
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
@@ -483,6 +544,37 @@ document.querySelectorAll('#wandSpeed button').forEach(x => x.onclick = () => { 
 $('#wandFlip').onclick = () => { wand.flip = -wand.flip; B.setPref('wandFlip', wand.flip < 0 ? '1' : ''); paintWand(); };
 $('#wandOff').onclick = wandStop;
 if (canWand()) document.querySelector('[data-nav="wand"]').style.display = '';
+
+// ---------- Netflix e outros vídeos ----------
+// Nenhum app de vídeo aceita "vá para o fim": o que existe é segurar a seta para a direita, que acelera
+// sozinha, e dar OK no ponto desejado.
+const ff = { on: false, held: false, iv: 0, max: 0 };
+$('#skip').onclick = () => { const b = document.querySelector('.dpad .ok'); act(b); };
+$('#ffGo').onclick = () => {
+  if (ff.on) return;
+  if (!useWifi() && !canIr()) { if (B.wake) B.wake(); toast('Sem conexão com a TV'); return; }
+  B.vibrate(); ff.on = true;
+  ff.held = useWifi() && !isLg() && !!B.hold && B.hold('RIGHT', true);
+  if (!ff.held) { wandKey('RIGHT'); ff.iv = setInterval(() => wandKey('RIGHT'), useWifi() ? 90 : 150); }
+  ff.max = setTimeout(() => ffEnd('ENTER'), 180000);
+  $('#ff').style.display = 'block';
+};
+function ffEnd(key) {
+  if (!ff.on) return;
+  ff.on = false; clearInterval(ff.iv); clearTimeout(ff.max);
+  if (ff.held) B.hold('RIGHT', false);
+  $('#ff').style.display = 'none';
+  if (key) setTimeout(() => wandKey(key), 350);
+}
+$('#ffStop').onclick = () => { B.vibrate(); ffEnd('ENTER'); };
+$('#ffCancel').onclick = () => { B.vibrate(); ffEnd('BACK'); };
+
+// ---------- Diagnóstico ----------
+$('#diag').onclick = () => {
+  const text = 'TV: ' + brand() + ' | estado: ' + tvStatus + ' | modo: ' + mode + ' | infravermelho: ' + (hasIr ? 'sim' : 'não')
+    + ' | ponteiro: ' + (pointerOk ? 'ok' : 'negado') + '\nComandos: ' + (route.join(', ') || 'nenhum');
+  if (B.shareDiagnostic) B.shareDiagnostic(text); else toast('Diagnóstico só no app');
+};
 
 // ---------- Marca no infravermelho ----------
 let irData = null, irList = [], irAt = 0;

@@ -125,6 +125,13 @@ final class SamsungTv implements TvDriver {
     }
 
     @Override
+    public boolean hold(String name, boolean down) {
+        String key = KEYS.get(name);
+        return key != null && send("ms.remote.control", new String[]{"Cmd", down ? "Press" : "Release",
+                "DataOfCmd", key, "Option", "false", "TypeOfRemote", "SendRemoteKey"});
+    }
+
+    @Override
     public synchronized boolean app(String name) {
         String[] ids = APPS.get(name);
         if (!ready || ids == null) {
